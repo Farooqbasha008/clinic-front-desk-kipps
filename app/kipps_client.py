@@ -1,0 +1,94 @@
+"""Small client for the Kipps.AI Contacts API.
+
+Every function returns (ok, data_or_error) and never raises, so a Kipps
+outage can never break a patient's WhatsApp conversation.
+"""
+
+import logging
+import os
+import re
+
+import httpx
+
+log = logging.getLogger("kipps")
+
+TIMEOUT_SECONDS = 4.0
+
+
+def normalize_phone(raw):
+    """'+91 98765-43210', '09876543210' or '9876543210' -> '919876543210'."""
+    digits = re.sub(r"\D", "", str(raw or ""))
+    if len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) == 10:
+        digits = "91" + digits
+    return digits
+
+
+def _headers():
+    return {"Authorization": "Api-Key " + os.getenv("KIPPS_API_KEY", "")}
+
+
+def _url(path):
+    return os.getenv("KIPPS_BASE_URL", "https://backend.kipps.ai").rstrip("/") + path
+
+
+def _request(method, path, **kwargs):
+    """One HTTP call with one retry on a 5xx or a network error. Never raises."""
+    for attempt in (1, 2):
+        try:
+            resp = httpx.request(method, _url(path), headers=_headers(),
+                                 timeout=TIMEOUT_SECONDS, **kwargs)
+        except httpx.HTTPError as exc:
+            log.warning("kipps %s %s attempt %s failed: %s", method, path, attempt, exc)
+            if attempt == 2:
+                return False, f"network error: {exc}"
+            continue
+        log.info("kipps %s %s -> %s", method, path, resp.status_code)
+        if resp.status_code >= 500 and attempt == 1:
+            continue
+        if resp.status_code >= 400:
+            return False, f"HTTP {resp.status_code}: {resp.text[:300]}"
+        try:
+            return True, resp.json()
+        except ValueError:
+            return True, {}
+    return False, "unreachable"
+
+
+def find_contact(phone):
+    """Return (ok, contact_or_None) for the contact with this phone number."""
+    phone = normalize_phone(phone)
+    ok, data = _request("GET", "/api/v1/contacts/contacts/", params={"search": phone[-10:]})
+    if not ok:
+        return False, data
+    results = data.get("results", []) if isinstance(data, dict) else data
+    for contact in results or []:
+        if normalize_phone(contact.get("phone_number"))[-10:] == phone[-10:]:
+            return True, contact
+    return True, None
+
+
+def upsert_contact(phone, name=None, tags=None, custom_fields=None):
+    """Create the contact, or update it without losing its existing tags or fields."""
+    phone = normalize_phone(phone)
+    ok, existing = find_contact(phone)
+    if not ok:
+        return False, existing
+
+    body = {"phone_number": phone}
+    if name:
+        body["first_name"] = name
+
+    if existing is None:
+        body["tags"] = list(dict.fromkeys(tags or []))
+        body["custom_fields"] = custom_fields or {}
+        body["source"] = "WHATSAPP"
+        return _request("POST", "/api/v1/contacts/contacts/", json=body)
+
+    old_tags = [t.get("name") if isinstance(t, dict) else t for t in existing.get("tags") or []]
+    body["tags"] = list(dict.fromkeys([*old_tags, *(tags or [])]))
+    body["custom_fields"] = {**(existing.get("custom_fields") or {}), **(custom_fields or {})}
+    if not name and existing.get("first_name"):
+        body["first_name"] = existing["first_name"]
+    return _request("PATCH", f"/api/v1/contacts/contacts/{existing['id']}/", json=body)
