@@ -6,10 +6,12 @@ Contacts in the background, so a slow Kipps API never makes a patient wait.
 
 import os
 from datetime import datetime, timedelta, timezone
+from html import escape
 from typing import Optional
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from app import db, kipps_client
@@ -111,7 +113,7 @@ def enquiry(body: Enquiry, tasks: BackgroundTasks):
         reason=body.reason, preferred_slot=body.preferred_slot, doctor=body.doctor,
         language=body.language, stage=stage,
     )
-    db.log_event(conn, record["id"], "enquiry", body.model_dump())
+    db.log_event(conn, record["id"], "enquiry", body.model_dump(exclude={"phone"}))
 
     slots = open_slots() if body.intent == "appointment" else []
     reply = ("Here are the next open slots. Reply with the number:\n" + slot_menu(slots)
@@ -203,6 +205,33 @@ def manage_appointment(body: AppointmentAction, tasks: BackgroundTasks):
         return result
 
     return {"ok": False, "reply": "Do you want to confirm, reschedule or cancel?"}
+
+
+@app.get("/events", response_class=HTMLResponse)
+def events_page(token: str = ""):
+    """Every decision the server made, newest first. Phone numbers show only the last 4 digits."""
+    if not os.getenv("CLINIC_TOKEN") or token != os.getenv("CLINIC_TOKEN"):
+        raise HTTPException(status_code=401, detail="bad token")
+    rows = []
+    for e in db.recent_events(db.get_db()):
+        phone = "…" + (e.get("phone") or "")[-4:] if e.get("phone") else ""
+        rows.append(
+            f"<tr><td>{escape(e['created_at'][11:19])}</td><td><b>{escape(e['kind'])}</b></td>"
+            f"<td>{escape(phone)}</td><td><code>{escape(e['payload_json'] or '')[:300]}</code></td></tr>"
+        )
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clinic Front Desk events</title>
+<style>
+ body {{ font: 14px system-ui, sans-serif; margin: 12px; color: #222; }}
+ table {{ border-collapse: collapse; width: 100%; }}
+ td {{ border-bottom: 1px solid #eee; padding: 6px 4px; vertical-align: top; }}
+ code {{ font-size: 12px; word-break: break-all; color: #555; }}
+</style></head><body>
+<h2>Clinic Front Desk: decision log</h2>
+<p>Times are UTC. {len(rows)} events, newest first.</p>
+<table>{''.join(rows) or '<tr><td>No events yet.</td></tr>'}</table>
+</body></html>"""
 
 
 @app.post("/kipps/handoff", dependencies=[Depends(require_token)])

@@ -88,6 +88,14 @@ def test_handoff_marks_escalated(client):
     assert "escalated" in client.kipps_calls[-1]["tags"]
 
 
+def test_events_page_needs_token_and_hides_phone(client):
+    client.post("/kipps/handoff", headers=TOKEN, json={"phone": "9876543210", "kind": "routine"})
+    assert client.get("/events?token=wrong").status_code == 401
+    page = client.get("/events?token=test-token").text
+    assert "handoff_routine" in page
+    assert "…3210" in page and "9876543210" not in page
+
+
 def test_slot_choice_two_never_matches_the_date():
     saturday = datetime(2026, 12, 19, 9, 0, tzinfo=IST)  # next open day: Mon 21 Dec
     slots = open_slots(saturday)
