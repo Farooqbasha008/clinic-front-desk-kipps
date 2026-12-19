@@ -1,0 +1,96 @@
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import kipps_client, main
+from app.slots import IST, find_slot, open_slots
+
+TOKEN = {"X-Clinic-Token": "test-token"}
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "api.db"))
+    monkeypatch.setenv("CLINIC_TOKEN", "test-token")
+    monkeypatch.setenv("DEMO_MODE", "1")
+    calls = []
+
+    def fake_upsert(phone, name=None, tags=None, custom_fields=None):
+        calls.append({"phone": phone, "tags": tags, "fields": custom_fields})
+        return True, {"id": "contact-1"}
+
+    monkeypatch.setattr(kipps_client, "upsert_contact", fake_upsert)
+    test_client = TestClient(main.app)
+    test_client.kipps_calls = calls
+    return test_client
+
+
+def test_wrong_token_is_refused(client):
+    r = client.post("/kipps/enquiry", json={"phone": "9876543210"}, headers={"X-Clinic-Token": "x"})
+    assert r.status_code == 401
+
+
+def test_enquiry_offers_slots_and_tags_contact(client):
+    r = client.post("/kipps/enquiry", headers=TOKEN, json={
+        "phone": "+91 98765 43210", "name": "Priya", "reason": "fever", "intent": "appointment"})
+    data = r.json()
+    assert data["stage"] == "Qualified"
+    assert len(data["slots"]) == 3
+    assert data["returning_patient"] is False
+    sync = client.kipps_calls[-1]
+    assert sync["phone"] == "919876543210"
+    assert "appointment-requested" in sync["tags"]
+    assert sync["fields"]["reason"] == "fever"
+
+
+def test_returning_patient_is_recognised(client):
+    client.post("/kipps/enquiry", headers=TOKEN, json={"phone": "9876543210", "name": "Priya"})
+    data = client.post("/kipps/enquiry", headers=TOKEN, json={"phone": "9876543210"}).json()
+    assert data["returning_patient"] is True
+    assert data["known_name"] == "Priya"
+
+
+def test_book_sets_stage_reminder_and_prep_notes(client):
+    client.post("/kipps/enquiry", headers=TOKEN, json={
+        "phone": "9876543210", "name": "Priya", "reason": "fasting blood sugar test"})
+    data = client.post("/kipps/book", headers=TOKEN, json={"phone": "9876543210", "slot": "2"}).json()
+    assert data["ok"] and data["stage"] == "Booked"
+    assert "11:30" in data["slot"]
+    assert "do not eat" in data["reply"]
+    fields = client.kipps_calls[-1]["fields"]
+    assert fields["stage"] == "Booked" and fields["reminder_in_minutes"] >= 1
+    assert "booked" in client.kipps_calls[-1]["tags"]
+
+
+def test_unknown_slot_offers_the_list_again(client):
+    data = client.post("/kipps/book", headers=TOKEN, json={"phone": "9876543210", "slot": "9"}).json()
+    assert data["ok"] is False and len(data["slots"]) == 3
+
+
+def test_reschedule_then_cancel(client):
+    client.post("/kipps/book", headers=TOKEN, json={"phone": "9876543210", "slot": "1"})
+    asked = client.post("/kipps/appointment", headers=TOKEN,
+                        json={"phone": "9876543210", "action": "reschedule"}).json()
+    assert "Which new slot" in asked["reply"]
+    moved = client.post("/kipps/appointment", headers=TOKEN,
+                        json={"phone": "9876543210", "action": "reschedule", "slot": "3"}).json()
+    assert moved["stage"] == "Rescheduled" and "Dr Nandini" in moved["slot"]
+    cancelled = client.post("/kipps/appointment", headers=TOKEN,
+                            json={"phone": "9876543210", "action": "cancel"}).json()
+    assert cancelled["stage"] == "Cancelled"
+
+
+def test_handoff_marks_escalated(client):
+    data = client.post("/kipps/handoff", headers=TOKEN, json={
+        "phone": "9876543210", "kind": "emergency", "reason": "chest pain"}).json()
+    assert data["stage"] == "Escalated"
+    assert "escalated" in client.kipps_calls[-1]["tags"]
+
+
+def test_slot_choice_two_never_matches_the_date():
+    saturday = datetime(2026, 12, 19, 9, 0, tzinfo=IST)  # next open day: Mon 21 Dec
+    slots = open_slots(saturday)
+    assert slots[0]["label"].startswith("Mon 21 Dec")
+    assert find_slot("2", saturday)["id"] == "2"
+    assert find_slot("6:00 pm", saturday)["doctor"] == "Dr Nandini"

@@ -1,13 +1,217 @@
-"""Clinic Front Desk backend: the server the Kipps WhatsApp agent calls."""
+"""Clinic Front Desk backend: the server the Kipps WhatsApp agent calls.
+
+Every /kipps/* endpoint answers the agent at once, then writes to Kipps
+Contacts in the background, so a slow Kipps API never makes a patient wait.
+"""
+
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel
+
+from app import db, kipps_client
+from app.kipps_client import normalize_phone
+from app.slots import find_slot, open_slots, prep_notes
 
 load_dotenv()
 
 app = FastAPI(title="Clinic Front Desk backend")
 
 
+# ---------- shared helpers ----------
+
+def require_token(x_clinic_token: str = Header(default="")):
+    """The Kipps agent sends X-Clinic-Token; anything else is refused."""
+    expected = os.getenv("CLINIC_TOKEN", "")
+    if not expected or x_clinic_token != expected:
+        raise HTTPException(status_code=401, detail="bad token")
+
+
+def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None):
+    """Background job: write tags and custom fields to the Kipps contact, log the result."""
+    ok, data = kipps_client.upsert_contact(phone, name=name, tags=tags, custom_fields=fields)
+    conn = db.get_db()
+    if ok:
+        contact_id = data.get("id") if isinstance(data, dict) else None
+        if contact_id:
+            db.upsert_enquiry(conn, phone, kipps_contact_id=contact_id)
+        db.log_event(conn, enquiry_id, "kipps_synced", {"tags": tags, "fields": fields})
+    else:
+        db.log_event(conn, enquiry_id, "kipps_error", {"error": data})
+
+
+def reminder_times(slot_iso):
+    """When the day-before reminder should go out, as an ISO time and as minutes from now."""
+    slot_at = datetime.fromisoformat(slot_iso)
+    now = datetime.now(timezone.utc)
+    if os.getenv("DEMO_MODE", "0") == "1":
+        remind_at = now + timedelta(minutes=3)
+    else:
+        remind_at = slot_at - timedelta(hours=24)
+    minutes = max(1, int((remind_at - now).total_seconds() // 60))
+    return remind_at.astimezone(slot_at.tzinfo).isoformat(timespec="minutes"), minutes
+
+
+def slot_menu(slots):
+    return "\n".join(f"{s['id']}. {s['label']}" for s in slots)
+
+
+# ---------- request bodies ----------
+
+class Enquiry(BaseModel):
+    phone: str
+    name: Optional[str] = None
+    patient_name: Optional[str] = None
+    relation: Optional[str] = None
+    reason: Optional[str] = None
+    preferred_slot: Optional[str] = None
+    doctor: Optional[str] = None
+    language: Optional[str] = None
+    intent: str = "appointment"  # faq | appointment
+
+
+class Booking(BaseModel):
+    phone: str
+    slot: str
+    patient_name: Optional[str] = None
+
+
+class AppointmentAction(BaseModel):
+    phone: str
+    action: str  # confirm | cancel | reschedule
+    slot: Optional[str] = None
+
+
+class Handoff(BaseModel):
+    phone: str
+    kind: str = "routine"  # emergency | routine
+    reason: Optional[str] = None
+    summary: Optional[str] = None
+
+
+# ---------- endpoints ----------
+
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.post("/kipps/enquiry", dependencies=[Depends(require_token)])
+def enquiry(body: Enquiry, tasks: BackgroundTasks):
+    phone = normalize_phone(body.phone)
+    conn = db.get_db()
+    before = db.get_enquiry(conn, phone)
+    returning = before is not None
+    stage = "Qualified" if body.intent == "appointment" else (before or {}).get("stage") or "New"
+    record = db.upsert_enquiry(
+        conn, phone, name=body.name, patient_name=body.patient_name, relation=body.relation,
+        reason=body.reason, preferred_slot=body.preferred_slot, doctor=body.doctor,
+        language=body.language, stage=stage,
+    )
+    db.log_event(conn, record["id"], "enquiry", body.model_dump())
+
+    slots = open_slots() if body.intent == "appointment" else []
+    reply = ("Here are the next open slots. Reply with the number:\n" + slot_menu(slots)
+             if slots else "Noted. How else can I help?")
+
+    tags = ["clinic-enquiry"] + (["appointment-requested"] if body.intent == "appointment" else [])
+    fields = {k: v for k, v in {
+        "reason": body.reason, "preferred_slot": body.preferred_slot, "doctor": body.doctor,
+        "language": body.language, "patient_name": body.patient_name,
+        "relation": body.relation, "stage": stage, "enquiry_id": record["id"],
+    }.items() if v}
+    tasks.add_task(sync_contact, record["id"], phone, body.name, tags, fields)
+
+    return {
+        "ok": True,
+        "enquiry_id": record["id"],
+        "returning_patient": returning,
+        "known_name": (before or {}).get("name"),
+        "stage": stage,
+        "slots": [{"id": s["id"], "label": s["label"]} for s in slots],
+        "reply": reply,
+    }
+
+
+@app.post("/kipps/book", dependencies=[Depends(require_token)])
+def book(body: Booking, tasks: BackgroundTasks):
+    phone = normalize_phone(body.phone)
+    conn = db.get_db()
+    slot = find_slot(body.slot)
+    if slot is None:
+        return {"ok": False, "reply": "That slot isn't available. Please pick one of these:\n"
+                + slot_menu(open_slots()), "slots": open_slots()}
+
+    record = db.upsert_enquiry(conn, phone, patient_name=body.patient_name, stage="Booked",
+                               doctor=slot["doctor"])
+    old = db.latest_appointment(conn, record["id"])
+    if old:
+        db.set_appointment_status(conn, old["id"], "replaced")
+    appointment_id = db.add_appointment(conn, record["id"], slot["iso"], slot["doctor"])
+    remind_at, remind_in = reminder_times(slot["iso"])
+    db.log_event(conn, record["id"], "booked", {"slot": slot, "reminder_at": remind_at})
+
+    fields = {"stage": "Booked", "appointment_at": slot["iso"], "reminder_at": remind_at,
+              "reminder_in_minutes": remind_in, "doctor": slot["doctor"]}
+    tasks.add_task(sync_contact, record["id"], phone, None, ["booked"], fields)
+
+    who = body.patient_name or record.get("patient_name") or record.get("name") or "you"
+    reply = (f"Booked: {slot['label']} for {who}.\n" + "\n".join(prep_notes(record.get("reason")))
+             + "\nWe'll send a reminder before the visit.")
+    return {"ok": True, "appointment_id": appointment_id, "slot": slot["label"],
+            "stage": "Booked", "reply": reply}
+
+
+@app.post("/kipps/appointment", dependencies=[Depends(require_token)])
+def manage_appointment(body: AppointmentAction, tasks: BackgroundTasks):
+    phone = normalize_phone(body.phone)
+    conn = db.get_db()
+    record = db.get_enquiry(conn, phone)
+    current = db.latest_appointment(conn, record["id"]) if record else None
+    if current is None:
+        return {"ok": False, "reply": "I couldn't find a booking for this number. Shall I book one?"}
+
+    action = body.action.lower().strip()
+    if action == "confirm":
+        db.upsert_enquiry(conn, phone, stage="Confirmed")
+        db.log_event(conn, record["id"], "confirmed", {"appointment_id": current["id"]})
+        tasks.add_task(sync_contact, record["id"], phone, None, [], {"stage": "Confirmed"})
+        return {"ok": True, "stage": "Confirmed", "reply": "Thank you, your visit is confirmed. See you soon."}
+
+    if action == "cancel":
+        db.set_appointment_status(conn, current["id"], "cancelled")
+        db.upsert_enquiry(conn, phone, stage="Cancelled")
+        db.log_event(conn, record["id"], "cancelled", {"appointment_id": current["id"]})
+        tasks.add_task(sync_contact, record["id"], phone, None, [], {"stage": "Cancelled"})
+        return {"ok": True, "stage": "Cancelled",
+                "reply": "Your appointment is cancelled. Message us any time to book again."}
+
+    if action == "reschedule":
+        if not body.slot:
+            return {"ok": True, "stage": "Booked", "slots": open_slots(),
+                    "reply": "Sure. Which new slot suits you? Reply with the number:\n"
+                    + slot_menu(open_slots())}
+        result = book(Booking(phone=phone, slot=body.slot), tasks)
+        if result.get("ok"):
+            db.upsert_enquiry(conn, phone, stage="Rescheduled")
+            db.log_event(conn, record["id"], "rescheduled", {"slot": result["slot"]})
+            tasks.add_task(sync_contact, record["id"], phone, None, [], {"stage": "Rescheduled"})
+            result["stage"] = "Rescheduled"
+        return result
+
+    return {"ok": False, "reply": "Do you want to confirm, reschedule or cancel?"}
+
+
+@app.post("/kipps/handoff", dependencies=[Depends(require_token)])
+def handoff(body: Handoff, tasks: BackgroundTasks):
+    phone = normalize_phone(body.phone)
+    conn = db.get_db()
+    record = db.upsert_enquiry(conn, phone, stage="Escalated")
+    db.add_handoff(conn, record["id"], body.kind, body.reason, body.summary)
+    db.log_event(conn, record["id"], f"handoff_{body.kind}",
+                 {"reason": body.reason, "summary": body.summary})
+    tasks.add_task(sync_contact, record["id"], phone, None, ["escalated"], {"stage": "Escalated"})
+    return {"ok": True, "stage": "Escalated"}

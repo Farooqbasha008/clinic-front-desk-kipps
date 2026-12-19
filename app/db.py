@@ -111,7 +111,7 @@ def add_appointment(conn, enquiry_id, slot_at, doctor, status="booked"):
 def latest_appointment(conn, enquiry_id):
     row = conn.execute(
         "SELECT * FROM appointments WHERE enquiry_id = ? AND status != 'cancelled' "
-        "ORDER BY created_at DESC LIMIT 1",
+        "ORDER BY rowid DESC LIMIT 1",
         (enquiry_id,),
     ).fetchone()
     return dict(row) if row else None
