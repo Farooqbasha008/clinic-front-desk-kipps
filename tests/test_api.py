@@ -21,7 +21,11 @@ def client(tmp_path, monkeypatch):
         return True, {"id": "contact-1"}
 
     monkeypatch.setattr(kipps_client, "upsert_contact", fake_upsert)
+    kipps_contacts = {}
+    monkeypatch.setattr(kipps_client, "find_contact",
+                        lambda phone: (True, kipps_contacts.get(phone[-10:])))
     test_client = TestClient(main.app)
+    test_client.kipps_contacts = kipps_contacts
     test_client.kipps_calls = calls
     return test_client
 
@@ -152,3 +156,54 @@ def test_slot_choice_two_never_matches_the_date():
     assert slots[0]["label"].startswith("Mon 21 Dec")
     assert find_slot("2", saturday)["id"] == "2"
     assert find_slot("6:00 pm", saturday)["doctor"] == "Dr Nandini"
+
+
+PHONE = "9710347055"
+
+
+def book_slot_3(client):
+    client.post("/kipps/enquiry", headers=TOKEN, json={"phone": PHONE, "message": "naalaiku slot iruka?"})
+    return client.post("/kipps/book", headers=TOKEN, json={"phone": PHONE, "slot": "3"}).json()
+
+
+def test_booking_survives_a_redeploy_via_kipps(client, tmp_path, monkeypatch):
+    book_slot_3(client)
+    fields = client.kipps_calls[-1]["fields"]
+    assert len(fields["appointment_at"]) == 10 and len(fields["reminder_at"]) == 10  # Date fields: YYYY-MM-DD
+    assert "T18:00" in fields["appointment_slot"]
+    # a new Vercel instance: empty /tmp database, Kipps still has the contact
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "fresh.db"))
+    client.kipps_contacts[PHONE] = {"id": "c1", "first_name": "Farooq",
+                                    "custom_fields": {**fields, "language": "tanglish"}}
+    data = client.post("/kipps/appointment", headers=TOKEN,
+                       json={"phone": PHONE, "action": "reschedule"}).json()
+    assert data["ok"] and len(data["slots"]) == 3 and "next_step" in data
+    assert "Tanglish" in data["say_in"]
+    moved = client.post("/kipps/appointment", headers=TOKEN,
+                        json={"phone": PHONE, "action": "reschedule", "slot": "1"}).json()
+    assert moved["ok"] and moved["stage"] == "Rescheduled"
+
+
+def test_no_booking_offers_real_slots(client):
+    data = client.post("/kipps/appointment", headers=TOKEN,
+                       json={"phone": PHONE, "action": "reschedule"}).json()
+    assert data["ok"] is False and data["no_booking"] and len(data["slots"]) == 3
+
+
+def test_cancel_after_reschedule_leaves_no_booking(client):
+    book_slot_3(client)
+    client.post("/kipps/appointment", headers=TOKEN, json={"phone": PHONE, "action": "reschedule", "slot": "1"})
+    client.post("/kipps/appointment", headers=TOKEN, json={"phone": PHONE, "action": "cancel"})
+    data = client.post("/kipps/appointment", headers=TOKEN, json={"phone": PHONE, "action": "confirm"}).json()
+    assert data.get("no_booking")
+
+
+def test_tanglish_is_not_stored_as_tamil_script(client):
+    data = client.post("/kipps/enquiry", headers=TOKEN,
+                       json={"phone": PHONE, "message": "Nalaiku doctor a paaka slot irukka?",
+                             "language": "ta"}).json()
+    assert data["language"] == "tanglish"
+    assert client.kipps_calls[-1]["fields"]["language"] == "tanglish"
+    # a short reply keeps the language; the booking reply says so
+    booked = client.post("/kipps/book", headers=TOKEN, json={"phone": PHONE, "slot": "3"}).json()
+    assert "Tanglish" in booked["say_in"]

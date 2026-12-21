@@ -6,6 +6,7 @@ answer in time and the log records kipps_timeout. (Writing before answering
 matters on Vercel, which may freeze a function once its response is sent.)
 """
 
+import logging
 import os
 import threading
 from datetime import datetime, timedelta, timezone
@@ -17,13 +18,14 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
-from app import db, kipps_client, safety
+from app import db, kipps_client, lang, safety
 from app.kipps_client import normalize_phone
 from app.slots import find_slot, open_slots, prep_notes
 
 load_dotenv()
 
 app = FastAPI(title="Clinic Front Desk backend")
+log = logging.getLogger("clinic")
 
 
 # ---------- shared helpers ----------
@@ -45,6 +47,7 @@ def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None):
             db.upsert_enquiry(conn, phone, kipps_contact_id=contact_id)
         db.log_event(conn, enquiry_id, "kipps_synced", {"tags": tags, "fields": fields})
     else:
+        log.warning("kipps sync failed: %s", str(data)[:300])
         db.log_event(conn, enquiry_id, "kipps_error", {"error": data})
 
 
@@ -75,6 +78,16 @@ def reminder_times(slot_iso):
 
 def slot_menu(slots):
     return "\n".join(f"{s['id']}. {s['label']}" for s in slots)
+
+
+def existing_label(conn, record):
+    """The patient's upcoming visit as an ISO time, or None."""
+    if not record:
+        return None
+    current = db.latest_appointment(conn, record["id"])
+    if current and current.get("status") not in ("cancelled", "replaced"):
+        return current.get("slot_at")
+    return None
 
 
 # ---------- request bodies ----------
@@ -112,11 +125,52 @@ class Enquiry(PatientRequest):
 class Booking(PatientRequest):
     slot: str
     patient_name: Optional[str] = None
+    language: Optional[str] = None
+
+
+BOOKED_STAGES = ("Booked", "Confirmed", "Rescheduled")
+
+
+def kipps_fields_for(slot, stage):
+    """Custom fields for a booking. Date fields get YYYY-MM-DD; the exact time goes in a text field."""
+    remind_at, remind_in = reminder_times(slot["iso"])
+    return {"stage": stage, "appointment_slot": slot["iso"], "appointment_at": slot["iso"][:10],
+            "reminder_at": remind_at[:10], "reminder_in_minutes": remind_in,
+            "doctor": slot["doctor"]}, remind_at
+
+
+def restore_from_kipps(conn, phone):
+    """The local log lives in /tmp and is lost on every deploy or cold start.
+    Kipps Contacts is the source of truth: rebuild this patient's record from it."""
+    ok, contact = kipps_client.find_contact(phone)
+    if not ok or not contact:
+        return db.get_enquiry(conn, phone)
+    f = contact.get("custom_fields") or {}
+    record = db.upsert_enquiry(
+        conn, phone, name=contact.get("first_name"), patient_name=f.get("patient_name"),
+        relation=f.get("relation"), reason=f.get("reason"), doctor=f.get("doctor"),
+        language=lang.normalize(f.get("language")), stage=f.get("stage"),
+        kipps_contact_id=contact.get("id"))
+    slot_iso = f.get("appointment_slot")
+    if slot_iso and f.get("stage") in BOOKED_STAGES and not db.latest_appointment(conn, record["id"]):
+        db.add_appointment(conn, record["id"], slot_iso, f.get("doctor"))
+    db.log_event(conn, record["id"], "restored_from_kipps", {"stage": f.get("stage")})
+    return db.get_enquiry(conn, phone)
+
+
+def patient_record(conn, phone):
+    """This patient's record, restoring it from Kipps if this server instance has never seen them."""
+    record = db.get_enquiry(conn, phone)
+    if record is None or (record.get("stage") in BOOKED_STAGES
+                          and not db.latest_appointment(conn, record["id"])):
+        record = restore_from_kipps(conn, phone)
+    return record
 
 
 class AppointmentAction(PatientRequest):
     action: str  # confirm | cancel | reschedule
     slot: Optional[str] = None
+    language: Optional[str] = None
 
 
 class Handoff(PatientRequest):
@@ -180,13 +234,14 @@ def enquiry(body: Enquiry):
     if not phone:
         return NEED_PHONE
     conn = db.get_db()
-    before = db.get_enquiry(conn, phone)
+    before = patient_record(conn, phone)
     returning = before is not None
+    reply_lang = lang.resolve(body.message, body.language, (before or {}).get("language"))
     stage = "Qualified" if body.intent == "appointment" else (before or {}).get("stage") or "New"
     record = db.upsert_enquiry(
         conn, phone, name=body.name, patient_name=body.patient_name, relation=body.relation,
         reason=body.reason, preferred_slot=body.preferred_slot, doctor=body.doctor,
-        language=body.language, stage=stage,
+        language=reply_lang, stage=stage,
     )
     db.log_event(conn, record["id"], "enquiry",
                  body.model_dump(include={"reason", "intent", "language", "doctor", "relation"}))
@@ -198,7 +253,7 @@ def enquiry(body: Enquiry):
     tags = ["clinic-enquiry"] + (["appointment-requested"] if body.intent == "appointment" else [])
     fields = {k: v for k, v in {
         "reason": body.reason, "preferred_slot": body.preferred_slot, "doctor": body.doctor,
-        "language": body.language, "patient_name": body.patient_name,
+        "language": reply_lang, "patient_name": body.patient_name,
         "relation": body.relation, "stage": stage, "enquiry_id": record["id"],
     }.items() if v}
     sync_now(record["id"], phone, body.name, tags, fields)
@@ -211,7 +266,10 @@ def enquiry(body: Enquiry):
         "known_name": (before or {}).get("name"),
         "stage": stage,
         "slots": [{"id": s["id"], "label": s["label"]} for s in slots],
+        "existing_appointment": existing_label(conn, before),
         "reply": reply,
+        "language": reply_lang,
+        "say_in": lang.say_in(reply_lang),
     }
 
 
@@ -228,29 +286,28 @@ def do_booking(body: Booking, stage: str):
     """Book a slot. stage is 'Booked' for a new booking, 'Rescheduled' for a moved one."""
     phone = normalize_phone(body.phone)
     conn = db.get_db()
+    before = patient_record(conn, phone)
+    reply_lang = lang.resolve(None, body.language, (before or {}).get("language"))
     slot = find_slot(body.slot)
     if slot is None:
         return {"ok": False, "reply": "That slot isn't available. Please pick one of these:\n"
-                + slot_menu(open_slots()), "slots": open_slots()}
+                + slot_menu(open_slots()), "slots": open_slots(), "say_in": lang.say_in(reply_lang)}
 
     record = db.upsert_enquiry(conn, phone, patient_name=body.patient_name, stage=stage,
-                               doctor=slot["doctor"])
+                               doctor=slot["doctor"], language=reply_lang)
     old = db.latest_appointment(conn, record["id"])
     if old:
         db.set_appointment_status(conn, old["id"], "replaced")
     appointment_id = db.add_appointment(conn, record["id"], slot["iso"], slot["doctor"])
-    remind_at, remind_in = reminder_times(slot["iso"])
+    fields, remind_at = kipps_fields_for(slot, stage)
     db.log_event(conn, record["id"], stage.lower(), {"slot": slot, "reminder_at": remind_at})
-
-    fields = {"stage": stage, "appointment_at": slot["iso"], "reminder_at": remind_at,
-              "reminder_in_minutes": remind_in, "doctor": slot["doctor"]}
     sync_now(record["id"], phone, None, ["booked"], fields)
 
     who = body.patient_name or record.get("patient_name") or record.get("name") or "you"
     reply = (f"Booked: {slot['label']} for {who}.\n" + "\n".join(prep_notes(record.get("reason")))
              + "\nWe'll send a reminder before the visit.")
     return {"ok": True, "appointment_id": appointment_id, "slot": slot["label"],
-            "stage": stage, "reply": reply}
+            "stage": stage, "reply": reply, "say_in": lang.say_in(reply_lang)}
 
 
 @app.post("/kipps/appointment", dependencies=[Depends(require_token)])
@@ -259,34 +316,44 @@ def manage_appointment(body: AppointmentAction):
     if not phone:
         return NEED_PHONE
     conn = db.get_db()
-    record = db.get_enquiry(conn, phone)
+    record = patient_record(conn, phone)
+    reply_lang = lang.resolve(None, body.language, (record or {}).get("language"))
+    say = lang.say_in(reply_lang)
     current = db.latest_appointment(conn, record["id"]) if record else None
-    if current is None:
-        return {"ok": False, "reply": "I couldn't find a booking for this number. Shall I book one?"}
+    if current is None or current.get("status") == "cancelled":
+        slots = open_slots()
+        return {"ok": False, "no_booking": True, "slots": [{"id": s["id"], "label": s["label"]} for s in slots],
+                "next_step": "Show these slots exactly. When the patient picks one, call clinic_book with that number.",
+                "reply": "I couldn't find an upcoming booking for this number. These slots are open:\n"
+                         + slot_menu(slots), "say_in": say}
 
     action = body.action.lower().strip()
     if action == "confirm":
         db.upsert_enquiry(conn, phone, stage="Confirmed")
         db.log_event(conn, record["id"], "confirmed", {"appointment_id": current["id"]})
         sync_now(record["id"], phone, None, [], {"stage": "Confirmed"})
-        return {"ok": True, "stage": "Confirmed", "reply": "Thank you, your visit is confirmed. See you soon."}
+        return {"ok": True, "stage": "Confirmed", "say_in": say,
+                "reply": "Thank you, your visit is confirmed. See you soon."}
 
     if action == "cancel":
         db.set_appointment_status(conn, current["id"], "cancelled")
         db.upsert_enquiry(conn, phone, stage="Cancelled")
         db.log_event(conn, record["id"], "cancelled", {"appointment_id": current["id"]})
         sync_now(record["id"], phone, None, [], {"stage": "Cancelled"})
-        return {"ok": True, "stage": "Cancelled",
+        return {"ok": True, "stage": "Cancelled", "say_in": say,
                 "reply": "Your appointment is cancelled. Message us any time to book again."}
 
     if action == "reschedule":
         if not body.slot:
-            return {"ok": True, "stage": "Booked", "slots": open_slots(),
-                    "reply": "Sure. Which new slot suits you? Reply with the number:\n"
-                    + slot_menu(open_slots())}
-        return do_booking(Booking(phone=phone, slot=body.slot), stage="Rescheduled")
+            slots = open_slots()
+            return {"ok": True, "stage": record.get("stage"), "current": current["slot_at"],
+                    "slots": [{"id": s["id"], "label": s["label"]} for s in slots], "say_in": say,
+                    "next_step": "Show these slots exactly. When the patient picks one, call "
+                                 "clinic_manage_appointment again with action=reschedule and slot=that number.",
+                    "reply": "Sure. Which new slot suits you? Reply with the number:\n" + slot_menu(slots)}
+        return do_booking(Booking(phone=phone, slot=body.slot, language=reply_lang), stage="Rescheduled")
 
-    return {"ok": False, "reply": "Do you want to confirm, reschedule or cancel?"}
+    return {"ok": False, "say_in": say, "reply": "Do you want to confirm, reschedule or cancel?"}
 
 
 @app.get("/events", response_class=HTMLResponse)
