@@ -15,9 +15,9 @@ from typing import Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
-from app import db, kipps_client
+from app import db, kipps_client, safety
 from app.kipps_client import normalize_phone
 from app.slots import find_slot, open_slots, prep_notes
 
@@ -79,8 +79,26 @@ def slot_menu(slots):
 
 # ---------- request bodies ----------
 
-class Enquiry(BaseModel):
-    phone: str
+PHONE_ALIASES = ["phone", "phone_number", "customer_phone", "whatsapp_number", "mobile",
+                 "contact_phone", "wa_id", "from_number", "recipient_id", "user_phone"]
+
+
+class PatientRequest(BaseModel):
+    """Base for every agent call. Unknown keys are kept, so we can see what Kipps sends."""
+    model_config = ConfigDict(extra="allow")
+    phone: Optional[str] = None
+
+    def resolved_phone(self):
+        for key in PHONE_ALIASES:
+            value = getattr(self, key, None) or (self.model_extra or {}).get(key)
+            digits = normalize_phone(value)
+            if len(digits) >= 11:
+                return digits
+        return None
+
+
+class Enquiry(PatientRequest):
+    message: Optional[str] = None  # the patient's latest words, for the safety check
     name: Optional[str] = None
     patient_name: Optional[str] = None
     relation: Optional[str] = None
@@ -91,23 +109,38 @@ class Enquiry(BaseModel):
     intent: str = "appointment"  # faq | appointment
 
 
-class Booking(BaseModel):
-    phone: str
+class Booking(PatientRequest):
     slot: str
     patient_name: Optional[str] = None
 
 
-class AppointmentAction(BaseModel):
-    phone: str
+class AppointmentAction(PatientRequest):
     action: str  # confirm | cancel | reschedule
     slot: Optional[str] = None
 
 
-class Handoff(BaseModel):
-    phone: str
+class Handoff(PatientRequest):
     kind: str = "routine"  # emergency | routine
     reason: Optional[str] = None
     summary: Optional[str] = None
+
+
+NEED_PHONE = {
+    "ok": False,
+    "need_phone": True,
+    "reply": "Could you share the 10-digit mobile number for this booking?",
+}
+
+
+def inbound(body, endpoint):
+    """Log the shape of what Kipps sent (field names only, no values) and find the phone."""
+    phone = body.resolved_phone()
+    db.log_event(db.get_db(), None, "inbound", {
+        "endpoint": endpoint,
+        "fields": sorted(k for k, v in body.model_dump().items() if v not in (None, "")),
+        "phone_found": bool(phone),
+    })
+    return phone
 
 
 # ---------- endpoints ----------
@@ -135,7 +168,17 @@ def health_setup():
 
 @app.post("/kipps/enquiry", dependencies=[Depends(require_token)])
 def enquiry(body: Enquiry):
-    phone = normalize_phone(body.phone)
+    phone = inbound(body, "enquiry")
+    risk = safety.check(body.message, body.reason)
+    if risk["level"] == "emergency":
+        conn = db.get_db()
+        record = db.upsert_enquiry(conn, phone, stage="Escalated") if phone else None
+        db.log_event(conn, record and record["id"], "safety_emergency", risk)
+        return {"ok": True, "safety": "emergency", "matched": risk["matched"],
+                "instruction": "STOP. Send the emergency handoff message now, call clinic_handoff_log "
+                               "with kind=emergency, then assign to a human. Do not give advice."}
+    if not phone:
+        return NEED_PHONE
     conn = db.get_db()
     before = db.get_enquiry(conn, phone)
     returning = before is not None
@@ -145,7 +188,8 @@ def enquiry(body: Enquiry):
         reason=body.reason, preferred_slot=body.preferred_slot, doctor=body.doctor,
         language=body.language, stage=stage,
     )
-    db.log_event(conn, record["id"], "enquiry", body.model_dump(exclude={"phone"}))
+    db.log_event(conn, record["id"], "enquiry",
+                 body.model_dump(include={"reason", "intent", "language", "doctor", "relation"}))
 
     slots = open_slots() if body.intent == "appointment" else []
     reply = ("Here are the next open slots. Reply with the number:\n" + slot_menu(slots)
@@ -161,6 +205,7 @@ def enquiry(body: Enquiry):
 
     return {
         "ok": True,
+        "safety": "none",
         "enquiry_id": record["id"],
         "returning_patient": returning,
         "known_name": (before or {}).get("name"),
@@ -172,6 +217,10 @@ def enquiry(body: Enquiry):
 
 @app.post("/kipps/book", dependencies=[Depends(require_token)])
 def book(body: Booking):
+    phone = inbound(body, "book")
+    if not phone:
+        return NEED_PHONE
+    body.phone = phone
     return do_booking(body, stage="Booked")
 
 
@@ -206,7 +255,9 @@ def do_booking(body: Booking, stage: str):
 
 @app.post("/kipps/appointment", dependencies=[Depends(require_token)])
 def manage_appointment(body: AppointmentAction):
-    phone = normalize_phone(body.phone)
+    phone = inbound(body, "appointment")
+    if not phone:
+        return NEED_PHONE
     conn = db.get_db()
     record = db.get_enquiry(conn, phone)
     current = db.latest_appointment(conn, record["id"]) if record else None
@@ -267,8 +318,11 @@ def events_page(token: str = ""):
 
 @app.post("/kipps/handoff", dependencies=[Depends(require_token)])
 def handoff(body: Handoff):
-    phone = normalize_phone(body.phone)
+    phone = inbound(body, "handoff")
     conn = db.get_db()
+    if not phone:  # never block an escalation for want of a number
+        db.log_event(conn, None, f"handoff_{body.kind}", {"reason": body.reason, "summary": body.summary})
+        return {"ok": True, "stage": "Escalated"}
     record = db.upsert_enquiry(conn, phone, stage="Escalated")
     db.add_handoff(conn, record["id"], body.kind, body.reason, body.summary)
     db.log_event(conn, record["id"], f"handoff_{body.kind}",

@@ -107,6 +107,30 @@ def test_slow_kipps_never_delays_the_reply(client, monkeypatch):
     assert "kipps_timeout" in client.get("/events?token=test-token").text
 
 
+def test_server_catches_an_emergency_the_model_missed(client):
+    data = client.post("/kipps/enquiry", headers=TOKEN, json={
+        "phone": "9876543210", "message": "romba nenju vali, moochu vaanga mudiyala",
+        "intent": "appointment"}).json()
+    assert data["safety"] == "emergency"
+    assert "STOP" in data["instruction"]
+    assert "slots" not in data
+
+
+def test_phone_found_under_another_name_and_missing_phone_is_asked(client):
+    data = client.post("/kipps/enquiry", headers=TOKEN,
+                       json={"customer_phone": "+91 98765 43210", "reason": "fever"}).json()
+    assert data["ok"] and data["safety"] == "none"
+    missing = client.post("/kipps/book", headers=TOKEN, json={"slot": "1"}).json()
+    assert missing["need_phone"] is True
+    page = client.get("/events?token=test-token").text
+    assert "inbound" in page and "phone_found" in page
+
+
+def test_handoff_without_phone_still_succeeds(client):
+    data = client.post("/kipps/handoff", headers=TOKEN, json={"kind": "emergency"}).json()
+    assert data["stage"] == "Escalated"
+
+
 def test_handoff_marks_escalated(client):
     data = client.post("/kipps/handoff", headers=TOKEN, json={
         "phone": "9876543210", "kind": "emergency", "reason": "chest pain"}).json()

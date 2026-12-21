@@ -6,7 +6,7 @@
   "functions": {
     "app/main.py": {
       "maxDuration": 15,
-      "excludeFiles": "{tests/**,scripts/**,*.db}"
+      "excludeFiles": "{tests/**,scripts/**,agent/**,*.db}"
     }
   }
 }
