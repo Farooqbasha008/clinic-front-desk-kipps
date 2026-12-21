@@ -54,12 +54,12 @@ def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None):
 SYNC_BUDGET_SECONDS = 7.0
 
 
-def sync_now(enquiry_id, phone, name=None, tags=None, fields=None):
+def sync_now(enquiry_id, phone, name=None, tags=None, fields=None, budget=None):
     """Run sync_contact, but never hold the patient's reply for more than the budget."""
     worker = threading.Thread(target=sync_contact, args=(enquiry_id, phone, name, tags, fields),
                               daemon=True)
     worker.start()
-    worker.join(SYNC_BUDGET_SECONDS)
+    worker.join(budget or SYNC_BUDGET_SECONDS)
     if worker.is_alive():
         db.log_event(db.get_db(), enquiry_id, "kipps_timeout", {"budget_seconds": SYNC_BUDGET_SECONDS})
 
@@ -226,11 +226,15 @@ def enquiry(body: Enquiry):
     risk = safety.check(body.message, body.reason)
     if risk["level"] == "emergency":
         conn = db.get_db()
+        before = db.get_enquiry(conn, phone) if phone else None
+        code = lang.resolve(body.message, body.language, (before or {}).get("language"))
         record = db.upsert_enquiry(conn, phone, stage="Escalated") if phone else None
         db.log_event(conn, record and record["id"], "safety_emergency", risk)
         return {"ok": True, "safety": "emergency", "matched": risk["matched"],
-                "instruction": "STOP. Send the emergency handoff message now, call clinic_handoff_log "
-                               "with kind=emergency, then assign to a human. Do not give advice."}
+                "send_exactly": lang.emergency_text(code),
+                "next_step": "EMERGENCY. Now call clinic_handoff_log with kind=emergency and the patient's "
+                             "words as reason, then call assign_to_human_agent, then send send_exactly "
+                             "word for word as your only message. No advice, no questions, no booking."}
     if not phone:
         return NEED_PHONE
     conn = db.get_db()
@@ -393,14 +397,25 @@ def events_page(token: str = ""):
 
 @app.post("/kipps/handoff", dependencies=[Depends(require_token)])
 def handoff(body: Handoff):
+    """Log a handoff and return the exact message to send. Fast: an emergency must not wait on Kipps."""
     phone = inbound(body, "handoff")
     conn = db.get_db()
+    kind = (body.kind or "routine").strip().lower()
+    if safety.check(body.reason, body.summary)["level"] == "emergency":
+        kind = "emergency"  # the model called it routine, but the words say otherwise
+    before = db.get_enquiry(conn, phone) if phone else None
+    code = lang.resolve(body.reason, None, (before or {}).get("language"))
+    text = lang.emergency_text(code) if kind == "emergency" else lang.routine_text(code)
+    next_step = ("Now call assign_to_human_agent, then send send_exactly word for word as your only message."
+                 if kind == "emergency" else
+                 "Now call assign_to_human_agent, then send send_exactly as your message.")
+    result = {"ok": True, "stage": "Escalated", "kind": kind, "send_exactly": text, "next_step": next_step}
     if not phone:  # never block an escalation for want of a number
-        db.log_event(conn, None, f"handoff_{body.kind}", {"reason": body.reason, "summary": body.summary})
-        return {"ok": True, "stage": "Escalated"}
+        db.log_event(conn, None, f"handoff_{kind}", {"reason": body.reason, "summary": body.summary})
+        return result
     record = db.upsert_enquiry(conn, phone, stage="Escalated")
-    db.add_handoff(conn, record["id"], body.kind, body.reason, body.summary)
-    db.log_event(conn, record["id"], f"handoff_{body.kind}",
-                 {"reason": body.reason, "summary": body.summary})
-    sync_now(record["id"], phone, None, ["escalated"], {"stage": "Escalated"})
-    return {"ok": True, "stage": "Escalated"}
+    db.add_handoff(conn, record["id"], kind, body.reason, body.summary)
+    db.log_event(conn, record["id"], f"handoff_{kind}", {"reason": body.reason, "summary": body.summary})
+    sync_now(record["id"], phone, None, ["escalated"], {"stage": "Escalated"},
+             budget=3.0 if kind == "emergency" else SYNC_BUDGET_SECONDS)
+    return result

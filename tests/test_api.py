@@ -105,7 +105,7 @@ def test_slow_kipps_never_delays_the_reply(client, monkeypatch):
                         lambda *a, **k: (time.sleep(1), (True, {}))[1])
     started = time.monotonic()
     data = client.post("/kipps/handoff", headers=TOKEN,
-                       json={"phone": "9876543210", "kind": "emergency"}).json()
+                       json={"phone": "9876543210", "kind": "routine"}).json()
     assert time.monotonic() - started < 0.8
     assert data["stage"] == "Escalated"
     assert "kipps_timeout" in client.get("/events?token=test-token").text
@@ -116,7 +116,7 @@ def test_server_catches_an_emergency_the_model_missed(client):
         "phone": "9876543210", "message": "romba nenju vali, moochu vaanga mudiyala",
         "intent": "appointment"}).json()
     assert data["safety"] == "emergency"
-    assert "STOP" in data["instruction"]
+    assert "EMERGENCY" in data["next_step"] and "108" in data["send_exactly"]
     assert "slots" not in data
 
 
@@ -218,3 +218,24 @@ def test_picking_a_slot_with_clinic_book_moves_an_existing_booking(client):
     moved = client.post("/kipps/book", headers=TOKEN, json={"phone": PHONE, "slot": "1"}).json()
     assert moved["ok"] and moved["stage"] == "Rescheduled" and moved["reply"].startswith("Moved to")
     assert client.kipps_calls[-1]["fields"]["stage"] == "Rescheduled"
+
+
+def test_emergency_handoff_returns_the_message_in_the_patients_language(client):
+    data = client.post("/kipps/handoff", headers=TOKEN,
+                       json={"phone": PHONE, "kind": "emergency",
+                             "reason": "Amma ku nenju vali, romba kashtama irukku"}).json()
+    assert data["kind"] == "emergency" and "108" in data["send_exactly"]
+    assert data["send_exactly"].startswith("Idhu avasaramaa") and "assign_to_human_agent" in data["next_step"]
+
+
+def test_routine_handoff_with_red_flag_words_becomes_emergency(client):
+    data = client.post("/kipps/handoff", headers=TOKEN,
+                       json={"phone": PHONE, "kind": "routine", "reason": "my father has chest pain"}).json()
+    assert data["kind"] == "emergency" and "108" in data["send_exactly"]
+
+
+def test_enquiry_emergency_gives_exact_text_and_order(client):
+    data = client.post("/kipps/enquiry", headers=TOKEN,
+                       json={"phone": PHONE, "message": "nenju vali romba irukku"}).json()
+    assert data["safety"] == "emergency" and "108" in data["send_exactly"]
+    assert data["next_step"].index("clinic_handoff_log") < data["next_step"].index("send_exactly")

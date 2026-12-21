@@ -85,3 +85,28 @@ def say_in(code):
     target = SAY_IN.get(code, "the same language and script as the patient's last message")
     return (f"Write your message to the patient in {target}. The 'reply' text is facts in English: "
             "translate it, keep dates, times, names and numbers exactly as given.")
+
+
+# The emergency message, fixed text per language. Every version names 108.
+EMERGENCY = {
+    "ta": ("இது அவசரமாக இருக்கலாம். நேரடியாக மருத்துவரிடம் இணைக்கிறேன். அவசரமெனில் உடனே 108 அழைக்கவும்.\n"
+           "This may be urgent. I'm connecting you to the doctor now. If it's an emergency, call 108 now."),
+    "tanglish": ("Idhu avasaramaa irukkalaam. Ungala ippove doctor kitta connect panren. "
+                 "Emergency-na udane 108 call pannunga.\n"
+                 "This may be urgent. I'm connecting you to the doctor now. If it's an emergency, call 108 now."),
+    "en": "This may be urgent. I'm connecting you to the doctor now. If it's an emergency, call 108 now.",
+}
+
+ROUTINE_HANDOFF = {
+    "ta": "உங்கள் கேள்வியை எங்கள் முன்மேசை குழுவிடம் அனுப்புகிறேன். சிறிது நேரத்தில் பதில் வரும்.",
+    "tanglish": "Unga kelviya engal front desk team kitta anupuren. Konja nerathula reply varum.",
+    "en": "I'm passing this to our front desk team. They will reply shortly.",
+}
+
+
+def emergency_text(code):
+    return EMERGENCY.get(code) or EMERGENCY["tanglish"]
+
+
+def routine_text(code):
+    return ROUTINE_HANDOFF.get(code) or ROUTINE_HANDOFF["en"]
