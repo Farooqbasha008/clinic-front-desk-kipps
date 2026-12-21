@@ -267,6 +267,8 @@ def enquiry(body: Enquiry):
         "stage": stage,
         "slots": [{"id": s["id"], "label": s["label"]} for s in slots],
         "existing_appointment": existing_label(conn, before),
+        "next_step": "Nothing is booked yet. When the patient picks a number, you MUST call clinic_book "
+                     "with it before saying anything is booked." if slots else None,
         "reply": reply,
         "language": reply_lang,
         "say_in": lang.say_in(reply_lang),
@@ -279,7 +281,11 @@ def book(body: Booking):
     if not phone:
         return NEED_PHONE
     body.phone = phone
-    return do_booking(body, stage="Booked")
+    conn = db.get_db()
+    record = patient_record(conn, phone)
+    has_booking = bool(record and existing_label(conn, record))
+    # One path for every slot pick: if a visit is already booked, picking a slot moves it.
+    return do_booking(body, stage="Rescheduled" if has_booking else "Booked")
 
 
 def do_booking(body: Booking, stage: str):
@@ -304,7 +310,8 @@ def do_booking(body: Booking, stage: str):
     sync_now(record["id"], phone, None, ["booked"], fields)
 
     who = body.patient_name or record.get("patient_name") or record.get("name") or "you"
-    reply = (f"Booked: {slot['label']} for {who}.\n" + "\n".join(prep_notes(record.get("reason")))
+    verb = "Moved to" if stage == "Rescheduled" else "Booked"
+    reply = (f"{verb}: {slot['label']} for {who}.\n" + "\n".join(prep_notes(record.get("reason")))
              + "\nWe'll send a reminder before the visit.")
     return {"ok": True, "appointment_id": appointment_id, "slot": slot["label"],
             "stage": stage, "reply": reply, "say_in": lang.say_in(reply_lang)}
@@ -323,7 +330,8 @@ def manage_appointment(body: AppointmentAction):
     if current is None or current.get("status") == "cancelled":
         slots = open_slots()
         return {"ok": False, "no_booking": True, "slots": [{"id": s["id"], "label": s["label"]} for s in slots],
-                "next_step": "Show these slots exactly. When the patient picks one, call clinic_book with that number.",
+                "next_step": "Nothing is booked. Show these slots exactly. When the patient picks one, "
+                             "you MUST call clinic_book with that number before saying anything is booked.",
                 "reply": "I couldn't find an upcoming booking for this number. These slots are open:\n"
                          + slot_menu(slots), "say_in": say}
 
@@ -345,11 +353,11 @@ def manage_appointment(body: AppointmentAction):
 
     if action == "reschedule":
         if not body.slot:
-            slots = open_slots()
+            slots = [s for s in open_slots() if s["iso"] != current["slot_at"]]
             return {"ok": True, "stage": record.get("stage"), "current": current["slot_at"],
                     "slots": [{"id": s["id"], "label": s["label"]} for s in slots], "say_in": say,
-                    "next_step": "Show these slots exactly. When the patient picks one, call "
-                                 "clinic_manage_appointment again with action=reschedule and slot=that number.",
+                    "next_step": "Nothing is moved yet. Show these slots exactly. When the patient picks one, "
+                                 "you MUST call clinic_book with that number before saying anything is changed.",
                     "reply": "Sure. Which new slot suits you? Reply with the number:\n" + slot_menu(slots)}
         return do_booking(Booking(phone=phone, slot=body.slot, language=reply_lang), stage="Rescheduled")
 

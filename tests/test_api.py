@@ -177,7 +177,7 @@ def test_booking_survives_a_redeploy_via_kipps(client, tmp_path, monkeypatch):
                                     "custom_fields": {**fields, "language": "tanglish"}}
     data = client.post("/kipps/appointment", headers=TOKEN,
                        json={"phone": PHONE, "action": "reschedule"}).json()
-    assert data["ok"] and len(data["slots"]) == 3 and "next_step" in data
+    assert data["ok"] and len(data["slots"]) == 2 and "next_step" in data
     assert "Tanglish" in data["say_in"]
     moved = client.post("/kipps/appointment", headers=TOKEN,
                         json={"phone": PHONE, "action": "reschedule", "slot": "1"}).json()
@@ -207,3 +207,14 @@ def test_tanglish_is_not_stored_as_tamil_script(client):
     # a short reply keeps the language; the booking reply says so
     booked = client.post("/kipps/book", headers=TOKEN, json={"phone": PHONE, "slot": "3"}).json()
     assert "Tanglish" in booked["say_in"]
+
+
+def test_picking_a_slot_with_clinic_book_moves_an_existing_booking(client):
+    book_slot_3(client)
+    options = client.post("/kipps/appointment", headers=TOKEN,
+                          json={"phone": PHONE, "action": "reschedule"}).json()
+    assert [s["id"] for s in options["slots"]] == ["1", "2"]  # current 6 PM slot not offered
+    assert "clinic_book" in options["next_step"]
+    moved = client.post("/kipps/book", headers=TOKEN, json={"phone": PHONE, "slot": "1"}).json()
+    assert moved["ok"] and moved["stage"] == "Rescheduled" and moved["reply"].startswith("Moved to")
+    assert client.kipps_calls[-1]["fields"]["stage"] == "Rescheduled"
