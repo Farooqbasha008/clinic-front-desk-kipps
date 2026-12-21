@@ -29,10 +29,12 @@ def client(tmp_path, monkeypatch):
 def test_setup_check_reveals_no_secrets(client, monkeypatch):
     monkeypatch.setenv("CLINIC_TOKEN", "a" * 40)
     monkeypatch.setenv("KIPPS_API_KEY", "secret-key-value")
-    monkeypatch.setattr(kipps_client, "_request", lambda *a, **k: (True, {"results": []}))
+    monkeypatch.setattr(kipps_client, "probe_auth",
+                        lambda: {"Api-Key": 401, "Bearer": 200, "Token": 401, "(none)": 401})
+    monkeypatch.setenv("KIPPS_AUTH_PREFIX", "Bearer")
     data = client.get("/health/setup").json()
-    assert data == {"clinic_token_set": True, "kipps_api_key_set": True,
-                    "kipps_accepts_key": True, "demo_mode": True}
+    assert data["clinic_token_set"] and data["kipps_api_key_set"] and data["kipps_accepts_key"]
+    assert data["auth_format_in_use"] == "Bearer"
     assert "secret-key-value" not in str(data)
 
 

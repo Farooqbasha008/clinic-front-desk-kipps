@@ -25,8 +25,28 @@ def normalize_phone(raw):
     return digits
 
 
-def _headers():
-    return {"Authorization": "Api-Key " + os.getenv("KIPPS_API_KEY", "")}
+AUTH_PREFIXES = ["Api-Key", "Bearer", "Token", ""]  # what may go before the key
+
+
+def _headers(prefix=None):
+    """Authorization header. KIPPS_AUTH_PREFIX picks the format; Kipps' docs don't state it."""
+    if prefix is None:
+        prefix = os.getenv("KIPPS_AUTH_PREFIX", "Api-Key")
+    key = os.getenv("KIPPS_API_KEY", "")
+    return {"Authorization": f"{prefix} {key}".strip()}
+
+
+def probe_auth():
+    """For the setup page: Kipps' HTTP status for each header format. Never returns the key."""
+    results = {}
+    for prefix in AUTH_PREFIXES:
+        try:
+            resp = httpx.get(_url("/api/v1/contacts/contacts/"), headers=_headers(prefix),
+                             params={"search": "0"}, timeout=TIMEOUT_SECONDS)
+            results[prefix or "(none)"] = resp.status_code
+        except httpx.HTTPError as exc:
+            results[prefix or "(none)"] = f"network error: {type(exc).__name__}"
+    return results
 
 
 def _url(path):

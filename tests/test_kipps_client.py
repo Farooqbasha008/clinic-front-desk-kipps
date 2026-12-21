@@ -39,3 +39,12 @@ def test_kipps_down_never_raises(monkeypatch):
     monkeypatch.setattr(kipps_client, "_request", lambda *a, **k: (False, "HTTP 503"))
     ok, err = kipps_client.upsert_contact("9876543210", tags=["booked"])
     assert ok is False and "503" in err
+
+
+def test_auth_header_format(monkeypatch):
+    monkeypatch.setenv("KIPPS_API_KEY", "k123")
+    monkeypatch.delenv("KIPPS_AUTH_PREFIX", raising=False)
+    assert kipps_client._headers() == {"Authorization": "Api-Key k123"}
+    monkeypatch.setenv("KIPPS_AUTH_PREFIX", "Bearer")
+    assert kipps_client._headers() == {"Authorization": "Bearer k123"}
+    assert kipps_client._headers("") == {"Authorization": "k123"}

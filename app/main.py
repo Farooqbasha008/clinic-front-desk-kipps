@@ -121,14 +121,14 @@ def health():
 def health_setup():
     """Setup check that never reveals a secret: only whether each one is set and works."""
     key_set = bool(os.getenv("KIPPS_API_KEY"))
-    kipps_accepts_key = False
-    if key_set:
-        ok, _ = kipps_client._request("GET", "/api/v1/contacts/contacts/", params={"search": "0"})
-        kipps_accepts_key = ok
+    statuses = kipps_client.probe_auth() if key_set else {}
+    current = os.getenv("KIPPS_AUTH_PREFIX", "Api-Key") or "(none)"
     return {
         "clinic_token_set": len(os.getenv("CLINIC_TOKEN", "")) >= 24,
         "kipps_api_key_set": key_set,
-        "kipps_accepts_key": kipps_accepts_key,
+        "kipps_accepts_key": statuses.get(current) == 200,
+        "auth_format_in_use": current,
+        "kipps_status_by_auth_format": statuses,
         "demo_mode": os.getenv("DEMO_MODE", "0") == "1",
     }
 
