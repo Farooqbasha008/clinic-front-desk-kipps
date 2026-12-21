@@ -81,6 +81,20 @@ def test_reschedule_then_cancel(client):
     assert cancelled["stage"] == "Cancelled"
 
 
+def test_slow_kipps_never_delays_the_reply(client, monkeypatch):
+    import time
+
+    monkeypatch.setattr(main, "SYNC_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(kipps_client, "upsert_contact",
+                        lambda *a, **k: (time.sleep(1), (True, {}))[1])
+    started = time.monotonic()
+    data = client.post("/kipps/handoff", headers=TOKEN,
+                       json={"phone": "9876543210", "kind": "emergency"}).json()
+    assert time.monotonic() - started < 0.8
+    assert data["stage"] == "Escalated"
+    assert "kipps_timeout" in client.get("/events?token=test-token").text
+
+
 def test_handoff_marks_escalated(client):
     data = client.post("/kipps/handoff", headers=TOKEN, json={
         "phone": "9876543210", "kind": "emergency", "reason": "chest pain"}).json()

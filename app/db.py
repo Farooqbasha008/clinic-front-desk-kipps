@@ -61,7 +61,8 @@ def now_iso():
 
 def get_db():
     """Open the database (path from DB_PATH) and make sure the tables exist."""
-    conn = sqlite3.connect(os.getenv("DB_PATH", "clinic.db"))
+    default = "/tmp/clinic.db" if os.getenv("VERCEL") else "clinic.db"  # Vercel: only /tmp is writable
+    conn = sqlite3.connect(os.getenv("DB_PATH", default), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     return conn
