@@ -48,7 +48,7 @@ def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None):
         db.log_event(conn, enquiry_id, "kipps_error", {"error": data})
 
 
-SYNC_BUDGET_SECONDS = 2.5
+SYNC_BUDGET_SECONDS = 7.0
 
 
 def sync_now(enquiry_id, phone, name=None, tags=None, fields=None):
