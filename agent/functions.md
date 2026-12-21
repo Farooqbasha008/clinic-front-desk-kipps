@@ -7,7 +7,7 @@ Server: `https://clinic-front-desk-kipps.vercel.app`. Every API function sends h
 | Name | Kipps type | Settings |
 | --- | --- | --- |
 | `manage_contact` | Manage Contact | Allowed fields: patient_name, relation, reason, language, stage, appointment_at. Description: "At the start of every chat, view this contact to get the patient's phone number, name and any upcoming appointment. Update patient_name, relation, reason or language when the patient tells you. Never change stage or appointment_at." |
-| `assign_to_human` | Assign to Human Agent | Specific Person: the clinic owner. Description: "Call last in every emergency or routine handoff, after clinic_handoff_log." |
+| `assign_to_human_agent` | Assign to Human Agent | Specific Person: the clinic owner. Description: "Call last in every emergency or routine handoff, after clinic_handoff_log." |
 | `tag_opted_out` | Tag Contact | Tag: opted-out. When: "The patient sends STOP or asks not to receive messages." |
 | `notify_doctor` | Send WhatsApp Notification | Template clinic_staff_alert to the doctor's number; {{1}} patient name, {{2}} phone, {{3}} the patient's words. When: "Every emergency handoff." (Added once Meta approves the template.) |
 
