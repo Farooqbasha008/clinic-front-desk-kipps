@@ -38,6 +38,9 @@ def _headers(prefix=None):
 
 def probe_auth():
     """For the setup page: Kipps' HTTP status for each header format. Never returns the key."""
+    from app import mock_kipps
+    if mock_kipps.enabled():
+        return mock_kipps.probe_auth()
     results = {}
     for prefix in AUTH_PREFIXES:
         try:
@@ -78,6 +81,9 @@ def _request(method, path, **kwargs):
 
 def find_contact(phone):
     """Return (ok, contact_or_None) for the contact with this phone number."""
+    from app import mock_kipps
+    if mock_kipps.enabled():
+        return mock_kipps.find_contact(normalize_phone(phone))
     phone = normalize_phone(phone)
     ok, data = _request("GET", "/api/v1/contacts/contacts/", params={"search": phone[-10:]})
     if not ok:
@@ -91,6 +97,10 @@ def find_contact(phone):
 
 def upsert_contact(phone, name=None, tags=None, custom_fields=None):
     """Create the contact, or update it without losing its existing tags or fields."""
+    from app import mock_kipps
+    if mock_kipps.enabled():
+        return mock_kipps.upsert_contact(normalize_phone(phone), name=name, tags=tags,
+                                         custom_fields=custom_fields)
     phone = normalize_phone(phone)
     ok, existing = find_contact(phone)
     if not ok:
@@ -112,3 +122,24 @@ def upsert_contact(phone, name=None, tags=None, custom_fields=None):
     if not name and existing.get("first_name"):
         body["first_name"] = existing["first_name"]
     return _request("PATCH", f"/api/v1/contacts/contacts/{existing['id']}/", json=body)
+
+
+def send_template(to, template_name, parameters=None):
+    """Send an approved WhatsApp template. Returns (ok, message_or_error).
+
+    The follow-up step needs a way to reach a patient outside the 24-hour window;
+    free-form replies are only allowed inside it. Template text lives in Kipps,
+    so the language of the patient-facing words is Kipps' job, not this server's.
+    """
+    from app import mock_kipps
+    if mock_kipps.enabled():
+        return mock_kipps.send_template(normalize_phone(to), template_name, parameters)
+
+    body = {"to": normalize_phone(to), "template_name": template_name, "parameters": parameters or []}
+    agent_uuid = os.getenv("KIPPS_AGENT_UUID", "").strip()
+    whatsapp_number = os.getenv("KIPPS_WHATSAPP_NUMBER", "").strip()
+    if agent_uuid:
+        body["agent_uuid"] = agent_uuid
+    if whatsapp_number:
+        body["whatsapp_number"] = whatsapp_number
+    return _request("POST", "/integrations/whatsapp-agent/send-template/", json=body)

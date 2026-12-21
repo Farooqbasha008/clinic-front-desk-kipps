@@ -18,13 +18,14 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
-from app import db, kipps_client, lang, safety
+from app import db, kipps_client, lang, ops, safety
 from app.kipps_client import normalize_phone
 from app.slots import find_slot, open_slots, prep_notes
 
 load_dotenv()
 
 app = FastAPI(title="Clinic Front Desk backend")
+app.include_router(ops.router)  # /dashboard and /followup/run; adds no behaviour to existing paths
 log = logging.getLogger("clinic")
 
 
