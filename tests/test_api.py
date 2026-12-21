@@ -26,6 +26,16 @@ def client(tmp_path, monkeypatch):
     return test_client
 
 
+def test_setup_check_reveals_no_secrets(client, monkeypatch):
+    monkeypatch.setenv("CLINIC_TOKEN", "a" * 40)
+    monkeypatch.setenv("KIPPS_API_KEY", "secret-key-value")
+    monkeypatch.setattr(kipps_client, "_request", lambda *a, **k: (True, {"results": []}))
+    data = client.get("/health/setup").json()
+    assert data == {"clinic_token_set": True, "kipps_api_key_set": True,
+                    "kipps_accepts_key": True, "demo_mode": True}
+    assert "secret-key-value" not in str(data)
+
+
 def test_wrong_token_is_refused(client):
     r = client.post("/kipps/enquiry", json={"phone": "9876543210"}, headers={"X-Clinic-Token": "x"})
     assert r.status_code == 401

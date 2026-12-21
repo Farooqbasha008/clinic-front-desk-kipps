@@ -117,6 +117,22 @@ def health():
     return {"ok": True}
 
 
+@app.get("/health/setup")
+def health_setup():
+    """Setup check that never reveals a secret: only whether each one is set and works."""
+    key_set = bool(os.getenv("KIPPS_API_KEY"))
+    kipps_accepts_key = False
+    if key_set:
+        ok, _ = kipps_client._request("GET", "/api/v1/contacts/contacts/", params={"search": "0"})
+        kipps_accepts_key = ok
+    return {
+        "clinic_token_set": len(os.getenv("CLINIC_TOKEN", "")) >= 24,
+        "kipps_api_key_set": key_set,
+        "kipps_accepts_key": kipps_accepts_key,
+        "demo_mode": os.getenv("DEMO_MODE", "0") == "1",
+    }
+
+
 @app.post("/kipps/enquiry", dependencies=[Depends(require_token)])
 def enquiry(body: Enquiry):
     phone = normalize_phone(body.phone)
