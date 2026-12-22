@@ -36,7 +36,7 @@ A clinic needs three things from a front desk:
 Patient on WhatsApp
       │
       ▼
-Kipps WhatsApp AI Agent  (GPT-4.1, knowledge base, instructions)
+Kipps WhatsApp AI Agent  (Gemini 3.7 Flash, clinic facts, instructions)
   ├─ built-in: manage_contact, assign_to_human_agent, tag_opted_out, notify_doctor (WhatsApp alert)
   └─ API functions ──► Clinic server (FastAPI on Vercel, Mumbai)
                          ├─ safety check (red-flag words in Tamil, Tanglish, English)
@@ -93,6 +93,8 @@ Kipps Campaigns
 ## Reliability fixes found in live testing
 
 These came from testing on a real phone:
+
+- **Model choice:** with GPT-4.1 the agent sometimes skipped tool calls and copied an earlier answer from the chat ("moved your visit" with no booking call). GPT-5 Mini errored on Kipps. Gemini 3.7 Flash called the server on every step in testing, so it is the model in use. Clinic facts also moved from the knowledge base into the instructions, so answers never depend on a retrieval step.
 
 - **Lost bookings:** Vercel's `/tmp` storage resets on every deploy, so a reschedule found no booking. Kipps Contacts is now the source of truth, and the server restores a patient from their contact when it doesn't know them.
 - **Language drift:** the model labelled Tanglish as Tamil and replied in Tamil script. It also pasted the server's English text into a Tanglish chat. The server now decides the language from the patient's own words: a one-word "ok" or "3" never switches it. Every reply carries `say_in`.
