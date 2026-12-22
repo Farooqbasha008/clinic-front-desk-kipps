@@ -139,7 +139,7 @@ pytest
 | Instant reply, Tanglish booking, slots from the server | Tested 21 Dec |
 | Reschedule after a server restart (restored from Kipps) | Tested 21 Dec |
 | Language: Tanglish stays Tanglish; switches to English on request | Tested 21 Dec |
-| Emergency: log → assign to human (Manual) → "call 108" | Tested 21 Dec (doctor's phone alert added 22 Dec, run pending) |
+| Emergency: log → assign to human (Manual) → "call 108" | Tested 21 Dec; doctor's WhatsApp alert tested 22 Dec |
 | Contact tags and stage written to Kipps | Tested 21 Dec |
 | Reminder, post-visit and nudge campaigns | Built and active; demo run pending |
 | FAQ, cancel, medical-question handoff, STOP, voice note, photo | Covered by instructions and server tests; not yet run on a phone |
