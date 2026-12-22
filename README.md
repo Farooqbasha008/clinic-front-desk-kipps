@@ -57,6 +57,7 @@ Kipps Campaigns
 
 - **WhatsApp AI Agent:**
   - Knowledge base (clinic FAQ).
+  - Voice notes and image understanding.
   - Default instructions.
   - AI follow-up when the customer goes quiet.
   - Automatic handover back to the agent on inactivity.
@@ -64,10 +65,11 @@ Kipps Campaigns
   - Manage Contact
   - Assign to Human Agent
   - Tag Contact
+  - Send WhatsApp Notification (`notify_doctor`: emergency alert to the doctor's phone)
   - 4 API functions
 - **Contacts:**
   - 8 tags: `clinic-enquiry`, `appointment-requested`, `booked`, `escalated`, `followup-sent`, `opted-out`, `visited`, `no-show`.
-  - 12 custom fields, including `stage`, `appointment_slot`, `reminder_in_minutes`, `language`, `doctor`, `reason`.
+  - 13 custom fields, including `stage`, `appointment_slot`, `reminder_in_minutes`, `followup_in_minutes`, `language`, `doctor`, `reason`.
 - **WhatsApp templates (Meta-approved):** `clinic_appt_reminder`, `clinic_booking_nudge`, `clinic_visit_followup`, `clinic_staff_alert`.
 - **Workflow campaigns:**
   - API/Webhook trigger.
