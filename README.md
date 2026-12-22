@@ -21,7 +21,7 @@ A clinic needs three things from a front desk:
 | "Naalaiku doctor-a paaka slot iruka?" | Offers 3 real open slots in Tanglish. Picking "3" books it, saves the stage, tags the contact `booked` and starts the reminder campaign. |
 | "Ennoda appointment-a reschedule pannanum" | Finds the booking (even after a server restart), offers only the other slots, and moves the visit. The stage becomes `Rescheduled`. |
 | "Fees evlo?" / "Sunday open-a?" | Answers from the clinic's knowledge base in 1 to 3 lines, then offers to book. |
-| "Amma ku nenju vali" | In one turn: logs the emergency, **alerts the doctor on their own WhatsApp** (`clinic_staff_alert` with name, number and the patient's words), hands the chat to staff (it turns Manual in the inbox), then sends "call 108" in Tanglish and English. |
+| "Amma ku nenju vali" | In one turn: logs the emergency, **alerts the doctor on their own WhatsApp** (from Kipps' alert number: name, number and the patient's words), hands the chat to staff (it turns Manual in the inbox), then sends "call 108" in Tanglish and English. |
 | "What dose of paracetamol?" | No medical advice. Logs a routine handoff and assigns the chat to staff. |
 | Goes quiet without booking | An AI follow-up after 2 min. Then, when the chat ends, the **booking-nudge** campaign sends a template ("Would you like us to book a slot?") and sets stage `Followed-up`. |
 | Books a visit | The **appointment-reminder** campaign sends a Confirm / Reschedule / Cancel template before the visit. A tap goes back to the agent, which acts on it. |
@@ -108,7 +108,7 @@ app/slots.py        demo slots, readable slot text, prep notes
 app/kipps_client.py Kipps Contacts API + campaign webhook (never raises)
 app/db.py           SQLite event log (decision log at /events)
 agent/              instructions, clinic FAQ, function specs as pasted into Kipps
-tests/              35 tests (pytest)
+tests/              36 tests (pytest)
 ```
 
 ## Deploy
@@ -149,3 +149,4 @@ pytest
 - Slots are generated for the next open day (demo). A real clinic would plug in its calendar.
 - One active booking per phone number: picking a slot again moves it. Family bookings on one number are a next step.
 - Kipps sends campaign messages only between 9 AM and 8 PM IST.
+- Messages the clinic starts (reminders, nudges, post-visit) are paid WhatsApp template messages. The clinic's Meta WhatsApp Business account needs a currency and payment method set, or Meta rejects them (error 131042). Replies inside a chat are free. The doctor's emergency alert is sent from Kipps' own number, so it works without this.

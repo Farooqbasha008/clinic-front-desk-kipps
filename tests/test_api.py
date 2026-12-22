@@ -246,3 +246,15 @@ def test_followup_is_three_hours_after_the_visit(monkeypatch):
     assert main.followup_minutes("2026-12-24T10:00:00+05:30", "2026-12-23T10:00:00+05:30") == 27 * 60
     monkeypatch.setenv("DEMO_MODE", "1")
     assert main.followup_minutes("2026-12-24T10:00:00+05:30", "2026-12-23T10:00:00+05:30") == 5
+
+
+def test_a_past_visit_is_not_an_upcoming_booking(client):
+    from app import db
+    client.post("/kipps/enquiry", headers=TOKEN, json={"phone": PHONE, "message": "naalaiku slot iruka?"})
+    conn = db.get_db()
+    record = db.get_enquiry(conn, "91" + PHONE)
+    db.add_appointment(conn, record["id"], "2020-01-01T10:00:00+05:30", "Dr Rao")
+    data = client.post("/kipps/appointment", headers=TOKEN, json={"phone": PHONE, "action": "confirm"}).json()
+    assert data.get("no_booking")
+    booked = client.post("/kipps/book", headers=TOKEN, json={"phone": PHONE, "slot": "1"}).json()
+    assert booked["stage"] == "Booked"  # a new booking, not a "move" of the old one

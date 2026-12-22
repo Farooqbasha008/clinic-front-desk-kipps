@@ -83,14 +83,24 @@ def slot_menu(slots):
     return "\n".join(f"{s['id']}. {s['label']}" for s in slots)
 
 
+def upcoming(appointment):
+    """The appointment if its time hasn't passed yet, else None. A past visit is not a booking."""
+    if not appointment or appointment.get("status") in ("cancelled", "replaced"):
+        return None
+    try:
+        if datetime.fromisoformat(appointment["slot_at"]) <= datetime.now(timezone.utc):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return appointment
+
+
 def existing_label(conn, record):
     """The patient's upcoming visit as an ISO time, or None."""
     if not record:
         return None
-    current = db.latest_appointment(conn, record["id"])
-    if current and current.get("status") not in ("cancelled", "replaced"):
-        return current.get("slot_at")
-    return None
+    current = upcoming(db.latest_appointment(conn, record["id"]))
+    return current.get("slot_at") if current else None
 
 
 # ---------- request bodies ----------
@@ -352,8 +362,8 @@ def manage_appointment(body: AppointmentAction):
     record = patient_record(conn, phone)
     reply_lang = lang.resolve(None, body.language, (record or {}).get("language"))
     say = lang.say_in(reply_lang)
-    current = db.latest_appointment(conn, record["id"]) if record else None
-    if current is None or current.get("status") == "cancelled":
+    current = upcoming(db.latest_appointment(conn, record["id"])) if record else None
+    if current is None:
         slots = open_slots()
         return {"ok": False, "no_booking": True, "slots": [{"id": s["id"], "label": s["label"]} for s in slots],
                 "next_step": "Nothing is booked. Show these slots exactly. When the patient picks one, "
