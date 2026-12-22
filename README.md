@@ -21,7 +21,7 @@ A clinic needs three things from a front desk:
 | "Naalaiku doctor-a paaka slot iruka?" | Offers 3 real open slots in Tanglish. Picking "3" books it, saves the stage, tags the contact `booked` and starts the reminder campaign. |
 | "Ennoda appointment-a reschedule pannanum" | Finds the booking (even after a server restart), offers only the other slots, and moves the visit. The stage becomes `Rescheduled`. |
 | "Fees evlo?" / "Sunday open-a?" | Answers from the clinic's knowledge base in 1 to 3 lines, then offers to book. |
-| "Amma ku nenju vali" | In one turn: logs the emergency, hands the chat to staff (it turns Manual in the inbox), then sends "call 108" in Tanglish and English. |
+| "Amma ku nenju vali" | In one turn: logs the emergency, **alerts the doctor on their own WhatsApp** (`clinic_staff_alert` with name, number and the patient's words), hands the chat to staff (it turns Manual in the inbox), then sends "call 108" in Tanglish and English. |
 | "What dose of paracetamol?" | No medical advice. Logs a routine handoff and assigns the chat to staff. |
 | Goes quiet without booking | An AI follow-up after 2 min. Then, when the chat ends, the **booking-nudge** campaign sends a template ("Would you like us to book a slot?") and sets stage `Followed-up`. |
 | Books a visit | The **appointment-reminder** campaign sends a Confirm / Reschedule / Cancel template before the visit. A tap goes back to the agent, which acts on it. |
@@ -37,7 +37,7 @@ Patient on WhatsApp
       │
       ▼
 Kipps WhatsApp AI Agent  (GPT-4.1, knowledge base, instructions)
-  ├─ built-in: manage_contact, assign_to_human_agent, tag_opted_out
+  ├─ built-in: manage_contact, assign_to_human_agent, tag_opted_out, notify_doctor (WhatsApp alert)
   └─ API functions ──► Clinic server (FastAPI on Vercel, Mumbai)
                          ├─ safety check (red-flag words in Tamil, Tanglish, English)
                          ├─ language decision (ta / tanglish / en)
@@ -84,7 +84,7 @@ Kipps Campaigns
 - **Two safety nets:**
   1. The agent's instructions list the red flags.
   2. The server scans every enquiry and handoff for red-flag words in English, Tanglish ("nenju vali", "moochu vaanga mudiyala") and Tamil script. If the model logs a chest-pain message as "routine", the server upgrades it to an emergency.
-- **The order is fixed:** log, then assign to a human, then send the message. In Kipps an agent's turn ends when it sends text, so the message always goes last.
+- **The order is fixed:** log, then alert the doctor's phone (`notify_doctor`), then assign to a human, then send the message. In Kipps an agent's turn ends when it sends text, so the message always goes last.
 - **The emergency text comes from the server,** in the patient's language, and always includes "108".
 - **Routine handoffs** (medicines, reports, complaints, billing) use the same path with a polite holding message.
 
@@ -139,7 +139,7 @@ pytest
 | Instant reply, Tanglish booking, slots from the server | Tested 21 Dec |
 | Reschedule after a server restart (restored from Kipps) | Tested 21 Dec |
 | Language: Tanglish stays Tanglish; switches to English on request | Tested 21 Dec |
-| Emergency: log → assign to human (Manual) → "call 108" | Tested 21 Dec |
+| Emergency: log → assign to human (Manual) → "call 108" | Tested 21 Dec (doctor's phone alert added 22 Dec, run pending) |
 | Contact tags and stage written to Kipps | Tested 21 Dec |
 | Reminder, post-visit and nudge campaigns | Built and active; demo run pending |
 | FAQ, cancel, medical-question handoff, STOP, voice note, photo | Covered by instructions and server tests; not yet run on a phone |
@@ -149,4 +149,3 @@ pytest
 - Slots are generated for the next open day (demo). A real clinic would plug in its calendar.
 - One active booking per phone number: picking a slot again moves it. Family bookings on one number are a next step.
 - Kipps sends campaign messages only between 9 AM and 8 PM IST.
-- Staff learn of an emergency from the Kipps inbox (the chat turns Manual). A WhatsApp alert to the doctor's own phone (`clinic_staff_alert` template, approved) is the next step.

@@ -245,8 +245,8 @@ def enquiry(body: Enquiry):
         return {"ok": True, "safety": "emergency", "matched": risk["matched"],
                 "send_exactly": lang.emergency_text(code),
                 "next_step": "EMERGENCY. Now call clinic_handoff_log with kind=emergency and the patient's "
-                             "words as reason, then call assign_to_human_agent, then send send_exactly "
-                             "word for word as your only message. No advice, no questions, no booking."}
+                             "words as reason, then notify_doctor, then assign_to_human_agent, then send "
+                             "send_exactly word for word as your only message. No advice, no questions, no booking."}
     if not phone:
         return NEED_PHONE
     conn = db.get_db()
@@ -428,7 +428,8 @@ def handoff(body: Handoff):
     before = db.get_enquiry(conn, phone) if phone else None
     code = lang.resolve(body.reason, None, (before or {}).get("language"))
     text = lang.emergency_text(code) if kind == "emergency" else lang.routine_text(code)
-    next_step = ("Now call assign_to_human_agent, then send send_exactly word for word as your only message."
+    next_step = ("Now call notify_doctor (patient name, phone, their exact words), then assign_to_human_agent, "
+                 "then send send_exactly word for word as your only message."
                  if kind == "emergency" else
                  "Now call assign_to_human_agent, then send send_exactly as your message.")
     result = {"ok": True, "stage": "Escalated", "kind": kind, "send_exactly": text, "next_step": next_step}
