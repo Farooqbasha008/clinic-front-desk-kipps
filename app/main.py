@@ -55,6 +55,7 @@ def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None, then=None
 
 
 SYNC_BUDGET_SECONDS = 7.0
+RESTORE_TIMEOUT_SECONDS = 3.0
 
 
 def sync_now(enquiry_id, phone, name=None, tags=None, fields=None, budget=None, then=None):
@@ -164,7 +165,8 @@ def kipps_fields_for(slot, stage):
 def restore_from_kipps(conn, phone):
     """The local log lives in /tmp and is lost on every deploy or cold start.
     Kipps Contacts is the source of truth: rebuild this patient's record from it."""
-    ok, contact = kipps_client.find_contact(phone)
+    # A patient's reply must never wait on Kipps: one quick try, then carry on without it.
+    ok, contact = kipps_client.find_contact(phone, timeout=RESTORE_TIMEOUT_SECONDS, retry=False)
     if not ok or not contact:
         return db.get_enquiry(conn, phone)
     f = contact.get("custom_fields") or {}

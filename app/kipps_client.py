@@ -53,12 +53,13 @@ def _url(path):
     return os.getenv("KIPPS_BASE_URL", "https://backend.kipps.ai").rstrip("/") + path
 
 
-def _request(method, path, **kwargs):
+def _request(method, path, timeout=None, retry=True, **kwargs):
     """One HTTP call with one retry on a 5xx or a network error. Never raises."""
-    for attempt in (1, 2):
+    attempts = (1, 2) if retry else (2,)
+    for attempt in attempts:
         try:
             resp = httpx.request(method, _url(path), headers=_headers(),
-                                 timeout=TIMEOUT_SECONDS, **kwargs)
+                                 timeout=timeout or TIMEOUT_SECONDS, **kwargs)
         except httpx.HTTPError as exc:
             log.warning("kipps %s %s attempt %s failed: %s", method, path, attempt, exc)
             if attempt == 2:
@@ -76,10 +77,11 @@ def _request(method, path, **kwargs):
     return False, "unreachable"
 
 
-def find_contact(phone):
+def find_contact(phone, timeout=None, retry=True):
     """Return (ok, contact_or_None) for the contact with this phone number."""
     phone = normalize_phone(phone)
-    ok, data = _request("GET", "/api/v1/contacts/contacts/", params={"search": phone[-10:]})
+    ok, data = _request("GET", "/api/v1/contacts/contacts/", timeout=timeout, retry=retry,
+                        params={"search": phone[-10:]})
     if not ok:
         return False, data
     results = data.get("results", []) if isinstance(data, dict) else data

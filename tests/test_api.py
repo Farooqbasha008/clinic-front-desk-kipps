@@ -23,7 +23,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(kipps_client, "upsert_contact", fake_upsert)
     kipps_contacts = {}
     monkeypatch.setattr(kipps_client, "find_contact",
-                        lambda phone: (True, kipps_contacts.get(phone[-10:])))
+                        lambda phone, **kw: (True, kipps_contacts.get(phone[-10:])))
     test_client = TestClient(main.app)
     test_client.kipps_contacts = kipps_contacts
     test_client.kipps_calls = calls
@@ -268,3 +268,18 @@ def test_an_emergency_does_not_erase_a_booking(client, tmp_path, monkeypatch):
     client.kipps_contacts[PHONE] = {"id": "c1", "first_name": "Farooq", "custom_fields": fields}
     data = client.post("/kipps/appointment", headers=TOKEN, json={"phone": PHONE, "action": "reschedule"}).json()
     assert data["ok"] and not data.get("no_booking") and len(data["slots"]) == 2
+
+
+def test_a_hanging_kipps_never_blocks_the_reply(client, monkeypatch):
+    import time
+    seen = {}
+
+    def slow_find(phone, timeout=None, retry=True):
+        seen.update(timeout=timeout, retry=retry)
+        return False, "network error: ReadTimeout"
+
+    monkeypatch.setattr(kipps_client, "find_contact", slow_find)
+    started = time.monotonic()
+    data = client.post("/kipps/appointment", headers=TOKEN, json={"phone": PHONE, "action": "reschedule"}).json()
+    assert data.get("no_booking") and time.monotonic() - started < 2
+    assert seen == {"timeout": main.RESTORE_TIMEOUT_SECONDS, "retry": False}
