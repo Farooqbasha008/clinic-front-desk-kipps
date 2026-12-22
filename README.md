@@ -141,7 +141,7 @@ pytest
 | Language: Tanglish stays Tanglish; switches to English on request | Tested 21 Dec |
 | Emergency: log → assign to human (Manual) → "call 108" | Tested 21 Dec; doctor's WhatsApp alert tested 22 Dec |
 | Contact tags and stage written to Kipps | Tested 21 Dec |
-| Reminder, post-visit and nudge campaigns | Built and active; demo run pending |
+| Reminder, post-visit and nudge campaigns | Built and active. Booking starts the reminder campaign (tested 22 Dec: webhook 200, patient added as participant). Delivery from the clinic number is blocked by Meta until billing is set up, which this hackathon demo skips (error 131042) |
 | FAQ, cancel, medical-question handoff, STOP, voice note, photo | Covered by instructions and server tests; not yet run on a phone |
 
 ## Limits
