@@ -20,7 +20,7 @@ A clinic needs three things from a front desk:
 |---|---|
 | "Naalaiku doctor-a paaka slot iruka?" | Offers 3 real open slots in Tanglish. Picking "3" books it, saves the stage, tags the contact `booked` and starts the reminder campaign. |
 | "Ennoda appointment-a reschedule pannanum" | Finds the booking (even after a server restart), offers only the other slots, and moves the visit. The stage becomes `Rescheduled`. |
-| "Fees evlo?" / "Sunday open-a?" | Answers from the clinic's knowledge base in 1 to 3 lines, then offers to book. |
+| "Fees evlo?" / "Sunday open-a?" | Answers from the clinic facts in the agent's instructions, in 1 to 3 lines, then offers to book. |
 | "Amma ku nenju vali" | In one turn: logs the emergency, **alerts the doctor on their own WhatsApp** (from Kipps' alert number: name, number and the patient's words), hands the chat to staff (it turns Manual in the inbox), then sends "call 108" in Tanglish and English. |
 | "What dose of paracetamol?" | No medical advice. Logs a routine handoff and assigns the chat to staff. |
 | Goes quiet without booking | An AI follow-up after 2 min. Then, when the chat ends, the **booking-nudge** campaign sends a template ("Would you like us to book a slot?") and sets stage `Followed-up`. |
