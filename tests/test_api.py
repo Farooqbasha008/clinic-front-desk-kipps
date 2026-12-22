@@ -258,3 +258,13 @@ def test_a_past_visit_is_not_an_upcoming_booking(client):
     assert data.get("no_booking")
     booked = client.post("/kipps/book", headers=TOKEN, json={"phone": PHONE, "slot": "1"}).json()
     assert booked["stage"] == "Booked"  # a new booking, not a "move" of the old one
+
+
+def test_an_emergency_does_not_erase_a_booking(client, tmp_path, monkeypatch):
+    book_slot_3(client)
+    fields = dict(client.kipps_calls[-1]["fields"])
+    fields["stage"] = "Escalated"  # the emergency came after the booking
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "fresh2.db"))
+    client.kipps_contacts[PHONE] = {"id": "c1", "first_name": "Farooq", "custom_fields": fields}
+    data = client.post("/kipps/appointment", headers=TOKEN, json={"phone": PHONE, "action": "reschedule"}).json()
+    assert data["ok"] and not data.get("no_booking") and len(data["slots"]) == 2

@@ -174,7 +174,11 @@ def restore_from_kipps(conn, phone):
         language=lang.normalize(f.get("language")), stage=f.get("stage"),
         kipps_contact_id=contact.get("id"))
     slot_iso = parse_slot_text(f.get("appointment_slot"))
-    if slot_iso and f.get("stage") in BOOKED_STAGES and not db.latest_appointment(conn, record["id"]):
+    # Trust the saved visit time, not the stage: an emergency or a nudge changes the stage
+    # (Escalated, Followed-up) but does not cancel the visit.
+    if (slot_iso and f.get("stage") != "Cancelled"
+            and not upcoming(db.latest_appointment(conn, record["id"]))
+            and upcoming({"slot_at": slot_iso, "status": "booked"})):
         db.add_appointment(conn, record["id"], slot_iso, f.get("doctor"))
     db.log_event(conn, record["id"], "restored_from_kipps", {"stage": f.get("stage")})
     return db.get_enquiry(conn, phone)
@@ -183,9 +187,8 @@ def restore_from_kipps(conn, phone):
 def patient_record(conn, phone):
     """This patient's record, restoring it from Kipps if this server instance has never seen them."""
     record = db.get_enquiry(conn, phone)
-    if record is None or (record.get("stage") in BOOKED_STAGES
-                          and not db.latest_appointment(conn, record["id"])):
-        record = restore_from_kipps(conn, phone)
+    if record is None or not upcoming(db.latest_appointment(conn, record["id"])):
+        record = restore_from_kipps(conn, phone)  # this instance may simply not have seen the booking
     return record
 
 
