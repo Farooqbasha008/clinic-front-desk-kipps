@@ -258,8 +258,11 @@ def enquiry(body: Enquiry):
              if slots else "Noted. How else can I help?")
 
     tags = ["clinic-enquiry"] + (["appointment-requested"] if body.intent == "appointment" else [])
+    # The booking-nudge template says "a visit for {{reason}}": never leave it empty.
+    reason = body.reason or (before or {}).get("reason") or (
+        "a doctor's consultation" if body.intent == "appointment" else None)
     fields = {k: v for k, v in {
-        "reason": body.reason, "preferred_slot": body.preferred_slot, "doctor": body.doctor,
+        "reason": reason, "preferred_slot": body.preferred_slot, "doctor": body.doctor,
         "language": reply_lang, "patient_name": body.patient_name,
         "relation": body.relation, "stage": stage, "enquiry_id": record["id"],
     }.items() if v}
