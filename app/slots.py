@@ -65,3 +65,33 @@ def prep_notes(reason):
         notes.insert(0, "For a fasting blood test, do not eat for 10 to 12 hours before. Plain water is fine.")
     notes.append(f"Address: {ADDRESS}.")
     return notes
+
+
+def slot_text(slot):
+    """Readable time for templates and the Kipps contact, e.g. 'Tue 22 Dec, 6:00 PM'."""
+    at = datetime.fromisoformat(slot["iso"])
+    return f"{at:%a %d %b}, {at:%I:%M %p}".replace(" 0", " ")
+
+
+def parse_slot_text(text, now=None):
+    """Back from 'Tue 22 Dec, 6:00 PM' (or an ISO time) to an ISO time in IST, or None."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text).isoformat()
+    except ValueError:
+        pass
+    now = now or datetime.now(IST)
+    try:
+        parsed = datetime.strptime(f"{text} {now.year}", "%a %d %b, %I:%M %p %Y")
+    except ValueError:
+        try:
+            parsed = datetime.strptime(f"{text.split(',', 1)[1].strip()} {text.split(',')[0][4:]} {now.year}",
+                                       "%I:%M %p %d %b %Y")
+        except (ValueError, IndexError):
+            return None
+    at = parsed.replace(tzinfo=IST)
+    if (now - at).days > 180:  # 'Tue 05 Jan' read in December means next year
+        at = at.replace(year=now.year + 1)
+    return at.isoformat()

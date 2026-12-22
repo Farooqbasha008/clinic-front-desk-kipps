@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app import db, kipps_client, lang, safety
 from app.kipps_client import normalize_phone
-from app.slots import find_slot, open_slots, prep_notes
+from app.slots import find_slot, open_slots, parse_slot_text, prep_notes, slot_text
 
 load_dotenv()
 
@@ -37,10 +37,13 @@ def require_token(x_clinic_token: str = Header(default="")):
         raise HTTPException(status_code=401, detail="bad token")
 
 
-def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None):
-    """Background job: write tags and custom fields to the Kipps contact, log the result."""
+def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None, then=None):
+    """Background job: write tags and custom fields to the Kipps contact, log the result.
+    then(): runs only after the contact is saved (e.g. start a reminder campaign that reads its fields)."""
     ok, data = kipps_client.upsert_contact(phone, name=name, tags=tags, custom_fields=fields)
     conn = db.get_db()
+    if ok and then:
+        db.log_event(conn, enquiry_id, "campaign_triggered", {"ok": then()[0]})
     if ok:
         contact_id = data.get("id") if isinstance(data, dict) else None
         if contact_id:
@@ -54,9 +57,9 @@ def sync_contact(enquiry_id, phone, name=None, tags=None, fields=None):
 SYNC_BUDGET_SECONDS = 7.0
 
 
-def sync_now(enquiry_id, phone, name=None, tags=None, fields=None, budget=None):
+def sync_now(enquiry_id, phone, name=None, tags=None, fields=None, budget=None, then=None):
     """Run sync_contact, but never hold the patient's reply for more than the budget."""
-    worker = threading.Thread(target=sync_contact, args=(enquiry_id, phone, name, tags, fields),
+    worker = threading.Thread(target=sync_contact, args=(enquiry_id, phone, name, tags, fields, then),
                               daemon=True)
     worker.start()
     worker.join(budget or SYNC_BUDGET_SECONDS)
@@ -134,7 +137,7 @@ BOOKED_STAGES = ("Booked", "Confirmed", "Rescheduled")
 def kipps_fields_for(slot, stage):
     """Custom fields for a booking. Date fields get YYYY-MM-DD; the exact time goes in a text field."""
     remind_at, remind_in = reminder_times(slot["iso"])
-    return {"stage": stage, "appointment_slot": slot["iso"], "appointment_at": slot["iso"][:10],
+    return {"stage": stage, "appointment_slot": slot_text(slot), "appointment_at": slot["iso"][:10],
             "reminder_at": remind_at[:10], "reminder_in_minutes": remind_in,
             "doctor": slot["doctor"]}, remind_at
 
@@ -151,7 +154,7 @@ def restore_from_kipps(conn, phone):
         relation=f.get("relation"), reason=f.get("reason"), doctor=f.get("doctor"),
         language=lang.normalize(f.get("language")), stage=f.get("stage"),
         kipps_contact_id=contact.get("id"))
-    slot_iso = f.get("appointment_slot")
+    slot_iso = parse_slot_text(f.get("appointment_slot"))
     if slot_iso and f.get("stage") in BOOKED_STAGES and not db.latest_appointment(conn, record["id"]):
         db.add_appointment(conn, record["id"], slot_iso, f.get("doctor"))
     db.log_event(conn, record["id"], "restored_from_kipps", {"stage": f.get("stage")})
@@ -311,7 +314,14 @@ def do_booking(body: Booking, stage: str):
     appointment_id = db.add_appointment(conn, record["id"], slot["iso"], slot["doctor"])
     fields, remind_at = kipps_fields_for(slot, stage)
     db.log_event(conn, record["id"], stage.lower(), {"slot": slot, "reminder_at": remind_at})
-    sync_now(record["id"], phone, None, ["booked"], fields)
+    first_name = record.get("name") or body.patient_name or record.get("patient_name") or "there"
+
+    def start_reminder():
+        """Kipps campaign 'appointment-reminder': waits reminder_in_minutes, then sends clinic_appt_reminder."""
+        return kipps_client.trigger_campaign(os.getenv("KIPPS_REMINDER_WEBHOOK", ""),
+                                             {"phone": phone, "first_name": first_name})
+
+    sync_now(record["id"], phone, None, ["booked"], fields, then=start_reminder)
 
     who = body.patient_name or record.get("patient_name") or record.get("name") or "you"
     verb = "Moved to" if stage == "Rescheduled" else "Booked"

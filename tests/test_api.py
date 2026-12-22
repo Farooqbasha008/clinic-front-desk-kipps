@@ -170,7 +170,7 @@ def test_booking_survives_a_redeploy_via_kipps(client, tmp_path, monkeypatch):
     book_slot_3(client)
     fields = client.kipps_calls[-1]["fields"]
     assert len(fields["appointment_at"]) == 10 and len(fields["reminder_at"]) == 10  # Date fields: YYYY-MM-DD
-    assert "T18:00" in fields["appointment_slot"]
+    assert fields["appointment_slot"].endswith("6:00 PM")
     # a new Vercel instance: empty /tmp database, Kipps still has the contact
     monkeypatch.setenv("DB_PATH", str(tmp_path / "fresh.db"))
     client.kipps_contacts[PHONE] = {"id": "c1", "first_name": "Farooq",

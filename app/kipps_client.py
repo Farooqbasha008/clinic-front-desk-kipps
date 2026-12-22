@@ -112,3 +112,19 @@ def upsert_contact(phone, name=None, tags=None, custom_fields=None):
     if not name and existing.get("first_name"):
         body["first_name"] = existing["first_name"]
     return _request("PATCH", f"/api/v1/contacts/contacts/{existing['id']}/", json=body)
+
+
+def trigger_campaign(url, payload):
+    """POST to a Kipps campaign API/Webhook trigger. Returns (ok, data_or_error); never raises."""
+    if not url:
+        return False, "no webhook url"
+    try:
+        resp = httpx.post(url, headers=_headers(), json=payload, timeout=TIMEOUT_SECONDS)
+    except httpx.HTTPError as exc:
+        log.warning("kipps campaign webhook failed: %s", exc)
+        return False, f"network error: {exc}"
+    log.info("kipps campaign webhook -> %s", resp.status_code)
+    if resp.status_code >= 400:
+        log.warning("kipps campaign webhook error: %s", resp.text[:300])
+        return False, f"HTTP {resp.status_code}: {resp.text[:300]}"
+    return True, {}
