@@ -25,6 +25,9 @@ A clinic needs three things from a front desk:
 | "What dose of paracetamol?" | No medical advice. Logs a routine handoff and assigns the chat to staff. |
 | Goes quiet without booking | An AI follow-up after 2 min. Then, when the chat ends, the **booking-nudge** campaign sends a template ("Would you like us to book a slot?") and sets stage `Followed-up`. |
 | Books a visit | The **appointment-reminder** campaign sends a Confirm / Reschedule / Cancel template before the visit. A tap goes back to the agent, which acts on it. |
+| After the visit | The same campaign sends `clinic_visit_followup` 3 hours after the visit: "If the doctor asked you to come back for a review, tap below." Tapping books the review. |
+| Sends a Tamil voice note | Voice notes are transcribed and answered in the language spoken. |
+| Sends a photo of a prescription or report | Never read or explained. The agent says it will pass it to the doctor and hands off to staff. |
 | "STOP" | Tags `opted-out`. |
 
 ## How it works
@@ -42,7 +45,8 @@ Kipps WhatsApp AI Agent  (GPT-4.1, knowledge base, instructions)
                          ├─ writes tags + custom fields to Kipps Contacts
                          └─ starts the Kipps "appointment-reminder" campaign
 Kipps Campaigns
-  ├─ appointment-reminder: API/Webhook → wait reminder_in_minutes → clinic_appt_reminder template
+  ├─ appointment-reminder: API/Webhook → wait reminder_in_minutes → clinic_appt_reminder
+  │                        → wait followup_in_minutes → clinic_visit_followup (3 h after the visit)
   └─ booking-nudge: Conversation End (AI condition: asked but didn't book, no emergency)
                     → clinic_booking_nudge template → stage = Followed-up
 ```
@@ -104,7 +108,7 @@ app/slots.py        demo slots, readable slot text, prep notes
 app/kipps_client.py Kipps Contacts API + campaign webhook (never raises)
 app/db.py           SQLite event log (decision log at /events)
 agent/              instructions, clinic FAQ, function specs as pasted into Kipps
-tests/              34 tests (pytest)
+tests/              35 tests (pytest)
 ```
 
 ## Deploy
@@ -128,8 +132,21 @@ uvicorn app.main:app --reload
 pytest
 ```
 
+## Test status (live, on a real phone)
+
+| Flow | Status |
+|---|---|
+| Instant reply, Tanglish booking, slots from the server | Tested 21 Dec |
+| Reschedule after a server restart (restored from Kipps) | Tested 21 Dec |
+| Language: Tanglish stays Tanglish; switches to English on request | Tested 21 Dec |
+| Emergency: log → assign to human (Manual) → "call 108" | Tested 21 Dec |
+| Contact tags and stage written to Kipps | Tested 21 Dec |
+| Reminder, post-visit and nudge campaigns | Built and active; demo run pending |
+| FAQ, cancel, medical-question handoff, STOP, voice note, photo | Covered by instructions and server tests; not yet run on a phone |
+
 ## Limits
 
 - Slots are generated for the next open day (demo). A real clinic would plug in its calendar.
 - One active booking per phone number: picking a slot again moves it. Family bookings on one number are a next step.
 - Kipps sends campaign messages only between 9 AM and 8 PM IST.
+- Staff learn of an emergency from the Kipps inbox (the chat turns Manual). A WhatsApp alert to the doctor's own phone (`clinic_staff_alert` template, approved) is the next step.
