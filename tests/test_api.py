@@ -239,3 +239,10 @@ def test_enquiry_emergency_gives_exact_text_and_order(client):
                        json={"phone": PHONE, "message": "nenju vali romba irukku"}).json()
     assert data["safety"] == "emergency" and "108" in data["send_exactly"]
     assert data["next_step"].index("clinic_handoff_log") < data["next_step"].index("send_exactly")
+
+
+def test_followup_is_three_hours_after_the_visit(monkeypatch):
+    monkeypatch.setenv("DEMO_MODE", "0")
+    assert main.followup_minutes("2026-12-24T10:00:00+05:30", "2026-12-23T10:00:00+05:30") == 27 * 60
+    monkeypatch.setenv("DEMO_MODE", "1")
+    assert main.followup_minutes("2026-12-24T10:00:00+05:30", "2026-12-23T10:00:00+05:30") == 5

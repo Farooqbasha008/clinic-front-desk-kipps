@@ -134,11 +134,20 @@ class Booking(PatientRequest):
 BOOKED_STAGES = ("Booked", "Confirmed", "Rescheduled")
 
 
+def followup_minutes(slot_iso, remind_at_iso):
+    """Minutes from the reminder to the post-visit message: 3 hours after the visit (5 min in demo)."""
+    if os.getenv("DEMO_MODE", "0") == "1":
+        return 5
+    after_visit = datetime.fromisoformat(slot_iso) + timedelta(hours=3)
+    return max(5, int((after_visit - datetime.fromisoformat(remind_at_iso)).total_seconds() // 60))
+
+
 def kipps_fields_for(slot, stage):
     """Custom fields for a booking. Date fields get YYYY-MM-DD; the exact time goes in a text field."""
     remind_at, remind_in = reminder_times(slot["iso"])
     return {"stage": stage, "appointment_slot": slot_text(slot), "appointment_at": slot["iso"][:10],
             "reminder_at": remind_at[:10], "reminder_in_minutes": remind_in,
+            "followup_in_minutes": followup_minutes(slot["iso"], remind_at),
             "doctor": slot["doctor"]}, remind_at
 
 
