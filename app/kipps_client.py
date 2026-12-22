@@ -12,7 +12,7 @@ import httpx
 
 log = logging.getLogger("kipps")
 
-TIMEOUT_SECONDS = 5.0  # Kipps often takes 2-4 s; the whole sync is capped in main.py
+TIMEOUT_SECONDS = 8.0  # Kipps often takes 2-4 s and sometimes over 5 s; writes are capped in main.py
 
 
 def normalize_phone(raw):
